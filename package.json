@@ -32,7 +32,11 @@
         "nsis",
         "portable"
       ],
-      "artifactName": "${productName}-${version}-${arch}.${ext}"
+      "artifactName": "desk-pet-${version}-setup-${arch}.${ext}",
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "desk-pet-${version}-portable-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,

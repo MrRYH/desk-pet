@@ -25,6 +25,13 @@
 
 ## 🚀 快速开始
 
+### 📦 直接下载（无需安装 Node.js）
+
+- **安装版**：下载 `desk-pet-0.1.0-setup-x64.exe`，双击运行安装向导，可自定义安装目录、创建桌面快捷方式。
+- **便携版**：下载 `desk-pet-0.1.0-portable-x64.exe`，双击即可运行，绿色免安装。
+
+> 下载地址见 [GitHub Releases](https://github.com/MrRYH/desk-pet/releases)。未做代码签名，Windows SmartScreen 若提示「未知发布者」，点击「更多信息 → 仍要运行」即可。
+
 ### 环境要求
 - Windows 10 / 11
 - [Node.js](https://nodejs.org/) 18+（推荐 LTS）
