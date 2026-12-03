@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src 'self' data: blob:; img-src 'self' data: blob:" />
+  <title>桌面宠物</title>
+  <link rel="stylesheet" href="./pet.css" />
+</head>
+<body>
+  <!-- 场景粒子 -->
+  <div class="sparkles" aria-hidden="true"></div>
+
+  <!-- 对话气泡 -->
+  <div id="bubble" class="bubble hidden">
+    <div class="bubble-inner" id="bubbleText">Hi~ 我是你的桌面小伙伴！</div>
+    <div class="bubble-arrow"></div>
+  </div>
+
+  <!-- 宠物主体 -->
+  <div id="pet" class="pet state-idle" role="button" tabindex="0">
+    <div class="shadow"></div>
+
+    <!-- 可爱团子小猫 -->
+    <div class="character">
+      <!-- 左耳 -->
+      <div class="ear left"></div>
+      <!-- 右耳 -->
+      <div class="ear right"></div>
+      <!-- 头/身体 -->
+      <div class="body">
+        <div class="belly"></div>
+        <!-- 眼睛 -->
+        <div class="eye left-eye"><div class="pupil"></div><div class="eye-shine"></div></div>
+        <div class="eye right-eye"><div class="pupil"></div><div class="eye-shine"></div></div>
+        <!-- 眯眼（happy/yawn/sleep 时显示） -->
+        <div class="eye-arc left-arc"></div>
+        <div class="eye-arc right-arc"></div>
+        <!-- 腮红 -->
+        <div class="blush left-blush"></div>
+        <div class="blush right-blush"></div>
+        <!-- 嘴 -->
+        <div class="mouth"></div>
+        <!-- 手 -->
+        <div class="arm left-arm"></div>
+        <div class="arm right-arm"></div>
+        <!-- 脚 -->
+        <div class="leg left-leg"></div>
+        <div class="leg right-leg"></div>
+        <!-- 尾巴 -->
+        <div class="tail"></div>
+      </div>
+      <!-- 头顶状态符号 -->
+      <div id="signIcon" class="sign hidden"></div>
+    </div>
+  </div>
+
+  <!-- 顶部小工具条 -->
+  <div id="toolbar" class="toolbar hidden">
+    <button id="btnMic" class="tbtn" title="语音对话">🎤</button>
+    <button id="btnDash" class="tbtn" title="统计面板">📊</button>
+    <button id="btnHide" class="tbtn" title="隐藏">🙈</button>
+    <button id="btnQuit" class="tbtn" title="退出">✕</button>
+  </div>
+
+  <script src="./pet.js"></script>
+</body>
+</html>

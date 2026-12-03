@@ -1,0 +1,11 @@
+node_modules/
+dist/
+data/
+logs/
+*.log
+.DS_Store
+scripts/_probe_windows.ps1
+_t*.log
+_t*.png
+desktop.ini
+Thumbs.db

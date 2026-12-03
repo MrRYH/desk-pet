@@ -1,0 +1,44 @@
+{
+  "name": "desk-pet",
+  "version": "0.1.0",
+  "description": "Windows 桌面跳舞卡通宠物：互动动作、语音交互、情绪陪伴、电脑使用时间统计与网络监控",
+  "main": "src/main.js",
+  "license": "MIT",
+  "author": "desk-pet",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "pack": "electron-builder --win portable",
+    "dist": "electron-builder --win nsis",
+    "install:app": "npm install"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.deskpet.app",
+    "productName": "桌面宠物",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "scripts/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "桌面宠物"
+    }
+  }
+}

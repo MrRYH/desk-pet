@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src 'self' data: blob:; img-src 'self' data: blob:" />
+  <title>桌面宠物 - 统计面板</title>
+  <link rel="stylesheet" href="./dashboard.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">🐱</span>
+      <div>
+        <h1>桌面宠物 · 统计面板</h1>
+        <p id="todayLabel" class="sub">今日统计</p>
+      </div>
+    </div>
+    <div class="status-pill" id="statusPill">● 监控中</div>
+  </header>
+
+  <main>
+    <!-- 时间统计卡片 -->
+    <section class="card time-card">
+      <h2>⏱ 今日使用时间</h2>
+      <div class="time-grid">
+        <div class="t-item" data-cat="work"><div class="t-dot work"></div><span>工作</span><b id="timeWork">0 分</b></div>
+        <div class="t-item" data-cat="game"><div class="t-dot game"></div><span>游戏</span><b id="timeGame">0 分</b></div>
+        <div class="t-item" data-cat="fun"><div class="t-dot fun"></div><span>娱乐</span><b id="timeFun">0 分</b></div>
+        <div class="t-item" data-cat="other"><div class="t-dot other"></div><span>其他</span><b id="timeOther">0 分</b></div>
+        <div class="t-item" data-cat="idle"><div class="t-dot idle"></div><span>离开</span><b id="timeIdle">0 分</b></div>
+      </div>
+      <div class="bar-chart" id="barChart"></div>
+      <div id="currentApp" class="current-app">当前应用：--</div>
+    </section>
+
+    <!-- 应用排行 -->
+    <section class="card">
+      <h2>🏆 应用使用排行</h2>
+      <table class="rank-table">
+        <thead><tr><th>应用</th><th>分类</th><th>时长</th><th>占比</th></tr></thead>
+        <tbody id="rankBody"><tr><td colspan="4" class="empty">暂无数据，稍等几秒…</td></tr></tbody>
+      </table>
+    </section>
+
+    <!-- 网络监控 -->
+    <section class="card">
+      <h2>🌐 网络监控</h2>
+      <div class="net-now">
+        <div>↓ 下载 <b id="netRx">0 B/s</b></div>
+        <div>↑ 上传 <b id="netTx">0 B/s</b></div>
+        <div>累计 <b id="netTotal">0 B / 0 B</b></div>
+      </div>
+      <div class="net-chart-wrap">
+        <span class="axis-label">↑ KB/s</span>
+        <canvas id="netCanvas" width="660" height="150"></canvas>
+      </div>
+    </section>
+
+    <!-- 设置 -->
+    <section class="card">
+      <h2>⚙️ 设置</h2>
+      <div class="settings">
+        <label class="row"><span>语音应答（说话回应）</span><input type="checkbox" id="setVoice" /></label>
+        <label class="row"><span>自动提醒（久坐/休息）</span><input type="checkbox" id="setRemind" /></label>
+        <label class="row"><span>自动跳舞（空闲时偶尔跳一跳）</span><input type="checkbox" id="setAutoDance" /></label>
+        <label class="row"><span>音乐律动（检测到音乐就跟着摇摆）</span><input type="checkbox" id="setMusicDance" /></label>
+        <label class="row"><span>窗口置顶</span><input type="checkbox" id="setTop" /></label>
+        <label class="row"><span>静音</span><input type="checkbox" id="setMute" /></label>
+        <label class="row"><span>工作提醒间隔（分钟）</span><input type="number" id="setRemindMin" min="10" max="180" value="45" style="width:80px" /></label>
+
+        <div class="row"><span>提示音色风格</span>
+          <select id="setVoiceStyle">
+            <option value="default">标准（活泼）</option>
+            <option value="gentle">温柔</option>
+            <option value="lively">欢快</option>
+          </select>
+        </div>
+
+        <div class="row voice-rec-row">
+          <span>自定义提示音（录制自己的声音）</span>
+          <div class="voice-controls">
+            <button id="btnRec" class="mini-btn" type="button">🎙️ 开始录音</button>
+            <button id="btnRecStop" class="mini-btn" type="button" disabled>⏹ 停止</button>
+            <button id="btnVoicePlay" class="mini-btn" type="button">▶ 试听</button>
+            <button id="btnVoiceDelete" class="mini-btn" type="button">🗑 删除</button>
+            <span id="voiceStatus" class="voice-status">未录制</span>
+          </div>
+          <div class="voice-tip">录制后宠物说话时会优先播放你的声音（替代系统语音）；未录制则用系统语音。</div>
+        </div>
+
+        <label class="row"><span>接入大模型（可选，填了更会聊天）</span><select id="setLlmProvider">
+          <option value="none">不接入（本地话术）</option>
+          <option value="deepseek">DeepSeek</option>
+          <option value="openai">OpenAI 兼容</option>
+          <option value="doubao">豆包（需填接口地址）</option>
+        </select></label>
+        <label class="row"><span>模型 API Key</span><input type="password" id="setLlmKey" placeholder="sk-..." style="width:260px" /></label>
+        <label class="row"><span>模型接口地址（可选）</span><input type="text" id="setLlmBase" placeholder="留空用默认" style="width:300px" /></label>
+        <label class="row"><span>模型名称（可选）</span><input type="text" id="setLlmModel" placeholder="如 deepseek-chat" style="width:200px" /></label>
+      </div>
+      <button id="btnSave" class="save-btn">💾 保存设置</button>
+    </section>
+
+    <p class="tip">提示：统计来自后台每 5 秒的前台窗口采样，数据保存在本机。宠物右键可打开悬浮功能条。</p>
+  </main>
+
+  <script src="./dashboard.js"></script>
+</body>
+</html>
