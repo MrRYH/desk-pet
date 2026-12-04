@@ -10,11 +10,32 @@
   <!-- 场景粒子 -->
   <div class="sparkles" aria-hidden="true"></div>
 
+  <!-- 警告音惊吓时的红色闪屏 -->
+  <div id="scareFlash" class="scare-flash" aria-hidden="true"></div>
+
   <!-- 对话气泡 -->
   <div id="bubble" class="bubble hidden">
     <div class="bubble-inner" id="bubbleText">Hi~ 我是你的桌面小伙伴！</div>
     <div class="bubble-arrow"></div>
   </div>
+
+  <!-- 消息提醒（大气泡 / 小气泡 / 角落提示） -->
+  <div id="msgCard" class="msg-card hidden" role="status" aria-live="polite">
+    <div class="msg-top">
+      <span class="msg-avatar" id="msgAvatar">💬</span>
+      <span class="msg-source" id="msgSource">微信</span>
+      <span class="msg-time" id="msgTime">刚刚</span>
+      <button class="msg-close" id="msgClose" title="关闭提醒" aria-label="关闭提醒">×</button>
+    </div>
+    <div class="msg-title" id="msgTitle">你有一条新消息</div>
+    <div class="msg-detail" id="msgDetail">快去看看是谁在找你吧～</div>
+    <div class="msg-actions">
+      <button class="msg-btn" id="msgOpen" type="button">知道啦</button>
+    </div>
+  </div>
+
+  <!-- 徽标提醒：头顶消息角标 -->
+  <div id="msgBadge" class="msg-badge hidden" title="有新消息">1</div>
 
   <!-- 宠物主体 -->
   <div id="pet" class="pet state-idle" role="button" tabindex="0">
@@ -62,6 +83,7 @@
     <button id="btnQuit" class="tbtn" title="退出">✕</button>
   </div>
 
+  <script src="./audio-classify.js"></script>
   <script src="./pet.js"></script>
 </body>
 </html>

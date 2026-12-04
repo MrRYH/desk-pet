@@ -63,6 +63,200 @@ body { -webkit-app-region: no-drag; }
   to   { opacity: 1; transform: translate(-50%, 0) scale(1); }
 }
 
+/* ---------- 消息提醒卡片 ---------- */
+.msg-card {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 238px;
+  padding: 10px 12px;
+  background: #fff;
+  border: 2px solid #ffd0dc;
+  border-radius: 16px;
+  box-shadow: 0 8px 24px rgba(180, 90, 120, .24);
+  z-index: 36;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+  animation: msgIn .28s cubic-bezier(.2, .9, .3, 1.2);
+}
+@keyframes msgIn {
+  from { opacity: 0; transform: translate(-50%, -10px) scale(.92); }
+  to   { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+.msg-top { display: flex; align-items: center; gap: 6px; }
+.msg-avatar {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #f2f6ff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  flex: 0 0 auto;
+}
+.msg-source { font-size: 13px; font-weight: 700; color: #3c4a63; }
+.msg-time { margin-left: auto; font-size: 11px; color: #b9aeb2; }
+.msg-close {
+  border: none;
+  background: transparent;
+  color: #c8b8bd;
+  font-size: 17px;
+  line-height: 1;
+  padding: 1px 5px;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.msg-close:hover { background: #f6e8ec; color: #8b6b73; }
+.msg-title {
+  margin-top: 7px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #4a3f3f;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-all;
+}
+.msg-detail {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #8b7d80;
+  line-height: 1.45;
+  max-height: 36px;
+  overflow: hidden;
+  word-break: break-all;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.msg-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
+.msg-btn {
+  border: none;
+  background: linear-gradient(135deg, #ffb3c7, #ff8fa8);
+  color: #fff;
+  font-size: 12px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.msg-btn:hover { filter: brightness(1.05); }
+
+/* 来源配色 */
+.msg-card.source-qq { border-color: #bcd7ff; box-shadow: 0 8px 24px rgba(64, 120, 220, .24); }
+.msg-card.source-qq .msg-source { color: #2f6fd0; }
+.msg-card.source-qq .msg-avatar { background: #eaf2ff; }
+.msg-card.source-wechat { border-color: #bdebc7; box-shadow: 0 8px 24px rgba(31, 157, 85, .22); }
+.msg-card.source-wechat .msg-source { color: #1f9d55; }
+.msg-card.source-wechat .msg-avatar { background: #e9fbef; }
+.msg-card.source-im { border-color: #ffe0a8; box-shadow: 0 8px 24px rgba(210, 150, 20, .22); }
+.msg-card.source-im .msg-source { color: #c07b00; }
+
+/* 小气泡：紧凑一行 */
+.msg-card.style-small { width: 202px; padding: 8px 10px; border-radius: 14px; }
+.msg-card.style-small .msg-title { margin-top: 4px; font-size: 13px; }
+.msg-card.style-small .msg-detail,
+.msg-card.style-small .msg-actions,
+.msg-card.style-small .msg-time { display: none; }
+
+/* 角落 Toast：深色小条，从右侧滑入 */
+.msg-card.style-toast {
+  left: auto;
+  right: 8px;
+  top: 8px;
+  transform: none;
+  width: 212px;
+  padding: 8px 10px;
+  background: rgba(43, 37, 48, .93);
+  border: none;
+  border-radius: 12px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .35);
+  animation: toastIn .25s ease-out;
+}
+.msg-card.style-toast .msg-source { color: #ffd9e2; }
+.msg-card.style-toast .msg-title { color: #fff; font-size: 13px; }
+.msg-card.style-toast .msg-detail,
+.msg-card.style-toast .msg-actions,
+.msg-card.style-toast .msg-time { display: none; }
+.msg-card.style-toast .msg-close { color: #e6c9d2; }
+@keyframes toastIn {
+  from { opacity: 0; transform: translateX(22px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+
+/* 徽标提醒：头顶消息角标 */
+.msg-badge {
+  position: absolute;
+  bottom: 156px;
+  left: 50%;
+  margin-left: 58px;
+  min-width: 21px;
+  height: 21px;
+  padding: 0 6px;
+  background: linear-gradient(135deg, #ff5d7d, #ff2d55);
+  color: #fff;
+  border: 2px solid #fff;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 34;
+  box-shadow: 0 3px 10px rgba(255, 45, 85, .45);
+  pointer-events: none;
+  animation: badgePop .32s ease-out;
+}
+@keyframes badgePop {
+  from { transform: scale(.3); opacity: 0; }
+  70%  { transform: scale(1.18); opacity: 1; }
+  to   { transform: scale(1); opacity: 1; }
+}
+
+/* ---------- 警告音惊吓 ---------- */
+.scare-flash {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(circle at 50% 62%, rgba(255, 70, 70, .5), rgba(255, 0, 0, 0) 66%);
+}
+.scare-flash.active { animation: scareFlash .5s ease-out 2; }
+@keyframes scareFlash {
+  0%   { opacity: 0; }
+  15%  { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+.pet.scared { animation: scareShake .42s ease-in-out 3; }
+@keyframes scareShake {
+  0%, 100% { transform: translateX(-50%) translateY(0) rotate(0); }
+  12%      { transform: translateX(calc(-50% - 7px)) translateY(-18px) rotate(-6deg); }
+  28%      { transform: translateX(calc(-50% + 7px)) translateY(-4px) rotate(6deg); }
+  44%      { transform: translateX(calc(-50% - 6px)) translateY(-14px) rotate(-5deg); }
+  60%      { transform: translateX(calc(-50% + 6px)) translateY(-2px) rotate(5deg); }
+  76%      { transform: translateX(calc(-50% - 4px)) translateY(-8px) rotate(-3deg); }
+}
+.pet.scared .body {
+  box-shadow: inset -10px -8px 0 rgba(230, 130, 40, .18),
+              0 0 0 5px rgba(255, 80, 80, .22),
+              0 6px 14px rgba(200, 120, 30, .3);
+}
+.pet.scared .eye { width: 24px; height: 28px; }
+.pet.scared .pupil { width: 8px; height: 8px; }
+.pet.scared .mouth {
+  top: 76px;
+  width: 14px;
+  height: 14px;
+  border: 3px solid #3a2b2b;
+  border-radius: 50%;
+  background: #ff7d92;
+}
+
 /* ---------- 粒子 ---------- */
 .sparkles {
   position: absolute;
@@ -404,11 +598,12 @@ body { -webkit-app-region: no-drag; }
   to   { transform: translateX(-50%) translateY(-3px); }
 }
 
-/* 音乐律动：左右摇摆 + 抬手，营造"跟着音乐摇摆"氛围 */
-.state-beat .character { animation: beatSway .42s ease-in-out infinite; }
-.state-beat .body     { animation: beatBody .42s ease-in-out infinite; }
-.state-beat .left-arm, .state-beat .right-arm { animation: beatArm .42s ease-in-out infinite; }
-.state-beat .left-leg, .state-beat .right-leg { animation: beatLeg .42s ease-in-out infinite; }
+/* 音乐律动：左右摇摆 + 抬手，营造"跟着音乐摇摆"氛围
+   --beat-dur 由 JS 根据检测到的 BPM 实时调整，让动作跟上音乐节奏 */
+.state-beat .character { animation: beatSway var(--beat-dur, .42s) ease-in-out infinite; }
+.state-beat .body     { animation: beatBody var(--beat-dur, .42s) ease-in-out infinite; }
+.state-beat .left-arm, .state-beat .right-arm { animation: beatArm var(--beat-dur, .42s) ease-in-out infinite; }
+.state-beat .left-leg, .state-beat .right-leg { animation: beatLeg var(--beat-dur, .42s) ease-in-out infinite; }
 @keyframes beatSway {
   0%, 100% { transform: translateX(-50%) rotate(-8deg); }
   50%      { transform: translateX(-50%) rotate(8deg); }

@@ -20,6 +20,9 @@ public class DeskPetWin {
 # 需要排除的“非活动”前台窗口：锁屏 / 桌面等
 $skipNames = @("LockApp", "explorer", "logonui", "dwm", "SearchApp", "ApplicationFrameHost", "ShellExperienceHost")
 
+# QQ / 微信等 IM 主窗口标题（消息提醒兜底：标题出现未读数时提醒）
+$imNames = @("QQ", "TIM", "WeChat", "Weixin", "DingTalk", "Feishu", "Lark")
+
 while ($true) {
   $hwnd = [DeskPetWin]::GetForegroundWindow()
   $pidVal = 0
@@ -49,6 +52,17 @@ while ($true) {
     $tx = [long](($adapters | Measure-Object SentBytes -Sum).Sum)
   }
 
+  # QQ / 微信 / 钉钉等 IM 主窗口标题
+  $ims = @()
+  foreach ($imName in $imNames) {
+    $procs = Get-Process -Name $imName -ErrorAction SilentlyContinue
+    foreach ($p in $procs) {
+      if ($p.MainWindowTitle -and $p.MainWindowTitle.Trim().Length -gt 0) {
+        $ims += [PSCustomObject]@{ name = $p.ProcessName; title = $p.MainWindowTitle }
+      }
+    }
+  }
+
   $obj = [PSCustomObject]@{
     t       = [DateTimeOffset]::Now.ToUnixTimeSeconds()
     fg_pid  = [int]$pidVal
@@ -57,8 +71,9 @@ while ($true) {
     fg_title= $title
     rx      = $rx
     tx      = $tx
+    ims     = @($ims)
   }
-  $obj | ConvertTo-Json -Compress
+  $obj | ConvertTo-Json -Compress -Depth 4
 
   Start-Sleep -Seconds 5
 }

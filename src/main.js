@@ -1,7 +1,8 @@
 // Windows 桌面跳舞卡通宠物 - 主进程
-// 职责：创建置顶悬浮宠物窗口、系统监控守护(PowerShell)、使用时间分类统计、网络监控、托盘、IPC 桥
+// 职责：创建置顶悬浮宠物窗口（真实轮廓点击穿透）、系统监控守护(PowerShell)、使用时间分类统计、
+//       网络监控、系统音频回环授权、QQ/微信消息监听、托盘、IPC 桥
 
-const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, screen, session } = require('electron');
+const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, screen, session, desktopCapturer } = require('electron');
 const { spawn } = require('child_process');
 const readline = require('readline');
 const fs = require('fs');
@@ -51,6 +52,26 @@ let musicState = {
   title: '',   // 播放器窗口标题，尝试识别歌曲
 };
 
+// 系统音频检测状态（由宠物渲染进程上报，面板显示）
+let audioState = {
+  mode: 'off',        // off | loopback | mic | error | pending
+  music: false,
+  bpm: 0,
+  level: 0,
+  message: '未启动',
+  at: 0,
+};
+
+// QQ / 微信 等 IM 窗口标题监听（用于消息提醒兜底）
+const IM_NAMES = new Set(['qq', 'tim', 'wechat', 'weixin', 'dingtalk', 'feishu', 'lark']);
+const IM_LABEL = {
+  qq: 'QQ', tim: 'TIM', wechat: '微信', weixin: '微信',
+  dingtalk: '钉钉', feishu: '飞书', lark: '飞书',
+};
+let imTitles = new Map();
+let imSeeded = false;
+let lastNotifyAt = new Map();
+
 // 配置
 let config = {
   alwaysOnTop: true,       // 置顶
@@ -61,6 +82,12 @@ let config = {
   mute: false,             // 静音
   autoDance: true,         // 自动跳舞（空闲时随机跳）
   musicDance: true,        // 音乐存在时跟随律动
+  audioDetect: true,       // 检测系统音频输出（音乐 / 提示音 / 警告音）
+  audioSensitivity: 60,    // 音频识别灵敏度 0-100
+  audioMicFallback: false, // 系统音频不可用时是否回退麦克风（默认关闭，保护隐私）
+  scareEffect: true,       // 警告音触发惊吓效果
+  reminderStyle: 'big',    // 消息提醒样式：big | small | toast | badge
+  notifySound: true,       // 消息提醒时播放轻微提示音
   voiceStyle: 'default',   // 声音风格：default | gentle | lively | custom(自定义录音)
   customVoice: null,       // 自定义录音文件(webm)相对 voices/ 的文件名（替换默认 TTS），null=不用
   llm: {
@@ -141,6 +168,72 @@ function broadcast(event, payload) {
   }
 }
 
+// ---------- QQ / 微信 消息监听 ----------
+function imUnreadCount(title) {
+  const t = String(title || '');
+  let n = 0;
+  const re = /[(（\[]\s*(\d+)\s*[)）\]]/g;
+  let m;
+  while ((m = re.exec(t))) {
+    const v = parseInt(m[1], 10);
+    if (Number.isFinite(v) && v > n) n = v;
+  }
+  if (!n && /新消息|未读/.test(t)) n = 1;
+  return n;
+}
+
+function notifyMessage(source, title, via) {
+  const name = String(source || '').toLowerCase();
+  const label = IM_LABEL[name] || '消息';
+  const group = name === 'weixin' ? 'wechat' : name === 'tim' ? 'qq' : name;
+  const now = Date.now();
+  if (now - (lastNotifyAt.get(group) || 0) < 2500) return;
+  lastNotifyAt.set(group, now);
+  const payload = {
+    source: IM_LABEL[name] ? name : 'im',
+    group,
+    label,
+    title: String(title || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+    via: via || 'window',
+    at: now,
+  };
+  if (petWin && !petWin.isDestroyed()) {
+    petWin.webContents.send('notify:message', payload);
+  }
+  if (dashWin && !dashWin.isDestroyed()) {
+    dashWin.webContents.send('notify:message', payload);
+  }
+}
+
+// 守护进程每 5 秒上报一次 IM 主窗口标题，标题里出现未读数字才提醒，避免误报
+function onIMTitles(list) {
+  const arr = Array.isArray(list) ? list : (list ? [list] : []);
+  const seen = new Set();
+  for (const item of arr) {
+    if (!item || !item.name) continue;
+    const name = String(item.name).toLowerCase().replace(/\.exe$/i, '');
+    if (!IM_NAMES.has(name)) continue;
+    const title = String(item.title || '');
+    if (!title) continue;
+    seen.add(name);
+    const prev = imTitles.get(name);
+    imTitles.set(name, title);
+    if (!imSeeded) continue;
+    if (prev === title) continue;
+
+    const nowCount = imUnreadCount(title);
+    const prevCount = imUnreadCount(prev || '');
+    // 新出现未读，或未读数增加，才认为有新消息
+    if (nowCount > 0 && nowCount !== prevCount) {
+      notifyMessage(name, title, 'window');
+    }
+  }
+  for (const key of Array.from(imTitles.keys())) {
+    if (!seen.has(key)) imTitles.delete(key);
+  }
+  imSeeded = true;
+}
+
 // ---------- 系统监控：解析守护进程输出 ----------
 function startMonitor() {
   const script = path.join(__dirname, '..', 'scripts', 'monitor-daemon.ps1');
@@ -201,6 +294,9 @@ function onMonitorTick(data) {
   musicState.app = musicOn ? name : '';
   musicState.title = musicOn ? title : '';
 
+  // ---- QQ / 微信 等 IM 窗口标题（消息提醒兜底） ----
+  onIMTitles(data.ims);
+
   // ---- 网络 ----
   if (net.last) {
     const deltaT = (now - net.last.t) / 1000;
@@ -240,6 +336,7 @@ function onMonitorTick(data) {
       history: net.history,
     },
     music: { playing: musicState.playing, app: musicState.app, title: musicState.title },
+    audio: audioState,
     uptimeSec: Math.round((now - stats.startedAt) / 1000),
   };
   broadcast('stats:update', payload);
@@ -299,18 +396,18 @@ function llmChat(messages) {
 function createPetWindow() {
   const workArea = screen.getPrimaryDisplay().workArea;
   // 优先使用用户上次拖动的位置，否则放右下角
-  let x = config.petPos && typeof config.petPos.x === 'number' ? config.petPos.x : workArea.x + workArea.width - 260;
-  let y = config.petPos && typeof config.petPos.y === 'number' ? config.petPos.y : workArea.y + workArea.height - 320;
+  let x = config.petPos && typeof config.petPos.x === 'number' ? config.petPos.x : workArea.x + workArea.width - 300;
+  let y = config.petPos && typeof config.petPos.y === 'number' ? config.petPos.y : workArea.y + workArea.height - 380;
   // 防止位置跑到屏幕外（比如换了屏幕/分辨率），越界则回到右下角
   const maxX = workArea.x + workArea.width - 60;
   const maxY = workArea.y + workArea.height - 60;
   if (x < workArea.x - 220 || x > maxX || y < workArea.y - 260 || y > maxY) {
-    x = workArea.x + workArea.width - 260;
-    y = workArea.y + workArea.height - 320;
+    x = workArea.x + workArea.width - 300;
+    y = workArea.y + workArea.height - 380;
   }
   petWin = new BrowserWindow({
-    width: 240,
-    height: 300,
+    width: 280,
+    height: 360,
     x,
     y,
     transparent: true,
@@ -323,12 +420,26 @@ function createPetWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      backgroundThrottling: false,
     },
   });
 
+  // 关键：默认整窗鼠标穿透，由渲染进程按“真实轮廓”动态打开/关闭，
+  // 这样透明区域和宠物轮廓外的矩形都不会挡住下面窗口的点击。
+  petWin.setIgnoreMouseEvents(true, { forward: true });
   petWin.setAlwaysOnTop(config.alwaysOnTop, config.alwaysOnTop ? config.topLevel : 'normal');
   petWin.loadFile(path.join(__dirname, 'pet.html'));
 
+  // 重新显示后恢复“默认穿透”，避免上次关闭时的状态残留
+  petWin.on('show', () => {
+    if (!petWin || petWin.isDestroyed()) return;
+    petWin.setIgnoreMouseEvents(true, { forward: true });
+    petWin.webContents.send('pet:mouse-reset');
+    petWin.webContents.send('pet:visibility', true);
+  });
+  petWin.on('hide', () => {
+    if (petWin && !petWin.isDestroyed()) petWin.webContents.send('pet:visibility', false);
+  });
   petWin.on('closed', () => { petWin = null; });
 }
 
@@ -390,6 +501,10 @@ function registerIPC() {
     // 应用即时设置
     if (petWin && !petWin.isDestroyed()) {
       petWin.setAlwaysOnTop(config.alwaysOnTop, config.alwaysOnTop ? config.topLevel : 'normal');
+      petWin.webContents.send('config:update', config);
+    }
+    if (dashWin && !dashWin.isDestroyed()) {
+      dashWin.webContents.send('config:update', config);
     }
     return config;
   });
@@ -407,6 +522,7 @@ function registerIPC() {
       history: net.history,
     },
     music: { playing: musicState.playing, app: musicState.app, title: musicState.title },
+    audio: audioState,
     uptimeSec: Math.round((Date.now() - stats.startedAt) / 1000),
   }));
 
@@ -475,6 +591,50 @@ function registerIPC() {
       petWin.setPosition(Math.round(pos.x), Math.round(pos.y), false);
     }
   });
+
+  // 查询系统光标相对宠物窗口的位置（用于窗口刚显示、鼠标还没移动时的首次命中）
+  ipcMain.handle('window:cursor', () => {
+    if (!petWin || petWin.isDestroyed()) return null;
+    try {
+      const p = screen.getCursorScreenPoint();
+      const b = petWin.getBounds();
+      return { x: p.x - b.x, y: p.y - b.y, inside: p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height };
+    } catch (e) { return null; }
+  });
+
+  // 按真实轮廓切换鼠标穿透（渲染进程命中测试后调用）
+  ipcMain.on('window:ignore-mouse', (e, ignore) => {
+    if (petWin && !petWin.isDestroyed()) {
+      try {
+        petWin.setIgnoreMouseEvents(!!ignore, { forward: true });
+      } catch (err) { /* 窗口正在销毁 */ }
+    }
+  });
+
+  // 渲染进程上报音频检测状态
+  ipcMain.on('audio:state', (e, state) => {
+    if (!state || typeof state !== 'object') return;
+    audioState = {
+      ...audioState,
+      ...state,
+      at: Date.now(),
+    };
+    broadcast('audio:update', audioState);
+  });
+
+  // 面板 / 调试：在宠物窗口触发一条演示事件
+  ipcMain.on('pet:test-event', (e, kind) => {
+    if (petWin && !petWin.isDestroyed()) {
+      if (!petWin.isVisible()) petWin.show();
+      petWin.webContents.send('pet:test-event', String(kind || 'message'));
+    }
+  });
+  // 手动模拟一条 IM 消息（调试用）
+  ipcMain.on('pet:fake-message', (e, payload) => {
+    const p = payload || {};
+    notifyMessage(p.source || 'qq', p.title || '', 'manual');
+  });
+
   ipcMain.on('dashboard:open', () => createDashboardWindow());
   ipcMain.on('pet:quit', () => { quitting = true; app.quit(); });
   ipcMain.on('pet:hide', () => { if (petWin && !petWin.isDestroyed()) petWin.hide(); });
@@ -482,15 +642,37 @@ function registerIPC() {
 
 // ---------- 应用生命周期 ----------
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+// Chromium 隐藏开关：让桌面捕获支持系统音频回环（macOS / Linux 需要，Windows 同时受益）
+app.commandLine.appendSwitch('enable-features', 'MacLoopbackAudioForScreenShare,PulseaudioLoopbackForScreenShare');
 
 app.whenReady().then(() => {
   // 允许麦克风/音频/桌面音频捕获（本地应用，音乐律动与录音需要）
+  const ALLOWED_PERMISSIONS = ['media', 'display-capture', 'mediaKeySystem', 'notifications'];
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
-    if (['media', 'mediaKeySystem', 'notifications'].includes(permission)) {
-      return callback(true);
-    }
-    return callback(false);
+    return callback(ALLOWED_PERMISSIONS.includes(permission));
   });
+  session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
+    return ALLOWED_PERMISSIONS.includes(permission);
+  });
+
+  // 系统音频输出回环：宠物用它来检测音乐、QQ/微信提示音、警告音
+  // 渲染进程调用 getDisplayMedia({ audio: true }) 时自动选择主屏并附带 loopback 音频。
+  session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
+    try {
+      const sources = await desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: { width: 0, height: 0 },
+      });
+      if (!sources.length) {
+        callback({});
+        return;
+      }
+      callback({ video: sources[0], audio: 'loopback' });
+    } catch (err) {
+      console.error('display media handler error:', err.message);
+      callback({});
+    }
+  }, { useSystemPicker: false });
   ensureDir(dataDir);
   ensureDir(voiceDir);
   loadConfig();

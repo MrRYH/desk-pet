@@ -1,10 +1,16 @@
 node_modules/
 dist/
+.tmp-electron/
 data/
 logs/
 *.log
 .DS_Store
 scripts/_probe_windows.ps1
+# 临时打包调试脚本（本地一次性使用，不入库）
+scripts/_build_clean_wcs.ps1
+scripts/_build_with_mirror.js
+scripts/_wcs_server.js
+scripts/_wcs_srv_diag.*
 _t*.log
 _t*.png
 desktop.ini

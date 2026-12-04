@@ -16,9 +16,24 @@
   const btnHide = document.getElementById('btnHide');
   const btnQuit = document.getElementById('btnQuit');
   const sparklesEl = document.querySelector('.sparkles');
+  const msgCard = document.getElementById('msgCard');
+  const msgAvatar = document.getElementById('msgAvatar');
+  const msgSource = document.getElementById('msgSource');
+  const msgTime = document.getElementById('msgTime');
+  const msgTitle = document.getElementById('msgTitle');
+  const msgDetail = document.getElementById('msgDetail');
+  const msgClose = document.getElementById('msgClose');
+  const msgOpen = document.getElementById('msgOpen');
+  const msgBadge = document.getElementById('msgBadge');
+  const scareFlash = document.getElementById('scareFlash');
 
   // ---------- 状态 ----------
-  let config = { voiceEnabled: true, mute: false, autoRemind: true, remindIntervalMin: 45, autoDance: true, musicDance: true, voiceStyle: 'default', customVoice: null };
+  let config = {
+    voiceEnabled: true, mute: false, autoRemind: true, remindIntervalMin: 45,
+    autoDance: true, musicDance: true, voiceStyle: 'default', customVoice: null,
+    audioDetect: true, audioSensitivity: 60, audioMicFallback: false, scareEffect: true,
+    reminderStyle: 'big', notifySound: true,
+  };
   let stats = null;
   let currentState = 'idle';
   let stateTimer = null;
@@ -29,13 +44,37 @@
   let listening = false;
 
   // 音乐律动
-  let music = { playing: false, app: '', title: '' };
-  let musicMode = false;        // 是否处于律动模式
+  let processMusicPlaying = false; // 来自前台播放器进程
+  let audioMusicPlaying = false;   // 来自系统音频分析
+  let musicMode = false;           // 是否处于律动模式
   let beatTimer = null;
-  let audioCtx = null;
-  let analyser = null;
-  let audioStream = null;
-  let tryingAudio = false;
+  let currentBpm = 0;
+
+  // 系统音频检测（loopback）
+  const audioMonitor = {
+    running: false,
+    pending: false,
+    epoch: 0,               // 用于取消正在进行的异步启动
+    mode: 'off',            // off | loopback | mic | error
+    ctx: null,
+    stream: null,
+    sourceNode: null,
+    analyser: null,
+    timeBuf: null,
+    freqBuf: null,
+    timer: null,
+    classifier: null,
+    lastReportAt: 0,
+    lastError: '',
+  };
+  let suppressAudioUntil = 0; // 宠物自己发声期间抑制音频事件
+  let toneCtx = null;         // 自合成提示音
+  let booted = false;         // 初始配置加载完成后才响应音频开关
+  let petVisible = true;      // 窗口是否可见（隐藏时停止音频采集）
+
+  // 最近一次 IM 上下文（用于把提示音归因到 QQ / 微信）
+  let imContext = { source: '', at: 0 };
+  let lastForeground = { name: '', title: '' };
 
   // 自定义声音
   let customAudios = {}; // fileName -> cached dataUrl（懒加载）
@@ -136,6 +175,11 @@
     moodLow: ['唔…好像有颗小石头压着心情，主人摸摸我好不好～', '有点没精神，但是看到你就好多了！', '心情有点down，要一个小鱼干才能好（认真脸）'],
     moodHigh: ['今天心情超好，像坐上了彩虹！', '我感觉自己能跳一整天！', '能量满格！随时准备逗你开心！'],
     midnight: ['已经这么晚啦，明天的你还需要精力，快去休息吧～', '深夜小精灵提醒你：身体是革命的本钱，该睡啦！'],
+    msgQQ: ['QQ 来消息啦～快去看看是谁找你！', '叮咚！QQ 有新消息，别让朋友等太久哦～', 'QQ 那边有人戳你啦！'],
+    msgWechat: ['微信有新消息啦～', '叮～微信来消息了，去看看是谁在找你吧！', '微信有人找你哦，我帮你看着呢～'],
+    msgGeneric: ['有新的消息提醒哦～', '叮咚～好像有人找你！', '来消息啦，快去看看～'],
+    scare: ['哇！吓我一跳！！', '什、什么声音！我心跳都漏了一拍！', '呜哇——吓死宝宝了！'],
+    musicFound: ['检测到音乐输出，跟着节奏摇摆起来～', '音乐响起来啦！看我的舞步～', '这个节拍我喜欢，一起摇摆！'],
   };
 
   // ---------- 本地情绪对话引擎 ----------
@@ -203,9 +247,20 @@
       // 重新触发播放
       a.src = customAudios[name];
       a.currentTime = 0;
+      // 自定义录音可能较长，按实际时长抑制，避免被自己的声音触发跳舞/提醒
+      a.onloadedmetadata = () => {
+        const d = Number(a.duration);
+        if (Number.isFinite(d) && d > 0) suppressSelfAudio(d * 1000 + 600);
+      };
       a.play().catch(() => {});
+      suppressSelfAudio(3000);
       return true;
     } catch (e) { return false; }
+  }
+
+  // 在宠物自己发声期间，忽略系统音频事件，避免“自己说话 -> 触发跳舞/提醒”的自激
+  function suppressSelfAudio(ms) {
+    suppressAudioUntil = Math.max(suppressAudioUntil, Date.now() + ms);
   }
 
   // voiceStyle -> TTS 参数
@@ -223,6 +278,7 @@
       playCustomVoice();
       return;
     }
+    suppressSelfAudio(900 + String(text || '').length * 170);
     try {
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
@@ -360,61 +416,255 @@
     }, wait);
   }
 
-  // ---------- 音乐律动 ----------
-  async function setupAudioAnalysis() {
-    if (audioCtx || tryingAudio) return false;
-    tryingAudio = true;
+  // ---------- 系统音频检测（音乐 / QQ微信提示音 / 警告音） ----------
+  function clamp01(v) {
+    if (!Number.isFinite(v)) return 0;
+    return v < 0 ? 0 : v > 1 ? 1 : v;
+  }
+
+  function reportAudioState(extra) {
     try {
-      // 方式一：尝试捕获系统桌面音频（Electron 中可捕获系统输出）
-      let stream = null;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: { mandatory: { chromeMediaSource: 'desktop' } },
-        });
-      } catch (e) { stream = null; }
-      if (!stream) {
-        // 方式二：回退到麦克风环境音（也能捕捉外放音乐）
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const st = audioMonitor.classifier ? audioMonitor.classifier.getState() : { music: false, bpm: 0, level: 0 };
+      let message = audioMonitor.lastError || '';
+      if (!message) {
+        if (audioMonitor.mode === 'loopback') message = '系统音频回环已连接';
+        else if (audioMonitor.mode === 'mic') message = '麦克风回退模式（建议开启系统音频）';
+        else if (audioMonitor.mode === 'pending') message = '正在连接系统音频…';
+        else if (audioMonitor.mode === 'off') message = '未开启';
+        else if (audioMonitor.mode === 'error') message = '音频检测不可用';
       }
-      audioStream = stream;
-      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      const src = audioCtx.createMediaStreamSource(stream);
-      analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.55;
-      src.connect(analyser);
-      return true;
+      window.deskPet.reportAudioState(Object.assign({
+        mode: audioMonitor.mode,
+        music: !!(processMusicPlaying || audioMusicPlaying),
+        bpm: currentBpm || st.bpm || 0,
+        level: Math.round(st.level * 1000) / 1000,
+        message,
+      }, extra || {}));
+    } catch (e) { /* ignore */ }
+  }
+
+  async function openAudioStream() {
+    // 首选：系统音频输出回环（setDisplayMediaRequestHandler 已在主进程授权 loopback）
+    try {
+      // 关掉回声消除 / 降噪 / 自动增益：系统回环是“听”音乐和提示音，
+      // 这些语音处理会把音乐和短促的叮咚声压扁，导致波形失真。
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      });
+      if (!stream.getAudioTracks().length) throw new Error('no audio track');
+      // 只保留音轨，避免持续录屏开销
+      for (const track of stream.getVideoTracks()) {
+        track.stop();
+        stream.removeTrack(track);
+      }
+      return { stream, mode: 'loopback' };
     } catch (e) {
-      // 无音频流可用：进入"模拟律动"节拍
-      analyser = null;
-      audioCtx = null;
-      return false;
+      audioMonitor.lastError = '系统音频回环不可用';
+      if (!config.audioMicFallback) throw e;
+      audioMonitor.lastError = '系统音频回环不可用，已回退麦克风';
+    }
+    // 回退：麦克风环境音（外放时也能听到音乐；默认关闭，需在面板显式开启）
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    return { stream, mode: 'mic' };
+  }
+
+  async function startAudioMonitor() {
+    if (!config.audioDetect) return;
+    if (audioMonitor.running || audioMonitor.pending) return;
+    if (!window.AudioClassify) {
+      audioMonitor.mode = 'error';
+      audioMonitor.lastError = '音频分类模块未加载';
+      reportAudioState();
+      return;
+    }
+    const epoch = ++audioMonitor.epoch;
+    audioMonitor.pending = true;
+    audioMonitor.mode = 'pending';
+    audioMonitor.lastError = '';
+    reportAudioState();
+    let stream = null;
+    let ctx = null;
+    try {
+      const opened = await openAudioStream();
+      stream = opened.stream;
+      const mode = opened.mode;
+      if (epoch !== audioMonitor.epoch) {
+        // 启动过程中用户关闭了音频检测
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) throw new Error('Web Audio 不可用');
+      ctx = new AC();
+      if (ctx.state === 'suspended') await ctx.resume();
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 2048;
+      analyser.smoothingTimeConstant = 0.35;
+      src.connect(analyser);
+
+      audioMonitor.stream = stream;
+      audioMonitor.ctx = ctx;
+      audioMonitor.sourceNode = src;
+      audioMonitor.analyser = analyser;
+      audioMonitor.timeBuf = new Uint8Array(analyser.fftSize);
+      audioMonitor.freqBuf = new Uint8Array(analyser.frequencyBinCount);
+      audioMonitor.classifier = window.AudioClassify.create({ sensitivity: config.audioSensitivity });
+      audioMonitor.timer = setInterval(analyzeAudioFrame, 50);
+      audioMonitor.running = true;
+      audioMonitor.mode = mode;
+      audioMonitor.lastError = mode === 'mic' ? '系统音频回环不可用，已回退麦克风' : '';
+
+      reportAudioState();
+      showSign(mode === 'loopback' ? '🎧' : '🎤', 1800);
+    } catch (e) {
+      // 初始化失败时释放已拿到的媒体流 / 音频上下文，避免麦克风被占用
+      try { if (stream) stream.getTracks().forEach((t) => t.stop()); } catch (err) { /* ignore */ }
+      try { if (ctx) ctx.close(); } catch (err) { /* ignore */ }
+      if (epoch === audioMonitor.epoch) {
+        audioMonitor.mode = 'error';
+        audioMonitor.lastError = '无法读取系统音频（' + (e && e.name ? e.name : '未知错误') + '）';
+        reportAudioState();
+      }
     } finally {
-      tryingAudio = false;
+      if (epoch === audioMonitor.epoch) audioMonitor.pending = false;
     }
   }
 
-  let beatData = new Uint8Array(0);
-  let lastBeatCheck = 0;
-  let beatCooldown = 0;
+  function stopAudioMonitor() {
+    audioMonitor.epoch += 1;
+    audioMonitor.pending = false;
+    if (audioMonitor.timer) { clearInterval(audioMonitor.timer); audioMonitor.timer = null; }
+    try {
+      if (audioMonitor.sourceNode) audioMonitor.sourceNode.disconnect();
+    } catch (e) { /* ignore */ }
+    try {
+      if (audioMonitor.ctx) audioMonitor.ctx.close();
+    } catch (e) { /* ignore */ }
+    try {
+      if (audioMonitor.stream) audioMonitor.stream.getTracks().forEach((t) => t.stop());
+    } catch (e) { /* ignore */ }
+    audioMonitor.running = false;
+    audioMonitor.analyser = null;
+    audioMonitor.sourceNode = null;
+    audioMonitor.ctx = null;
+    audioMonitor.stream = null;
+    audioMonitor.timeBuf = null;
+    audioMonitor.freqBuf = null;
+    audioMonitor.classifier = null;
+    audioMonitor.mode = 'off';
+    audioMusicPlaying = false;
+    syncMusicMode();
+    reportAudioState();
+  }
 
-  // 每次律动帧：检测低频能量是否产生"节拍"
-  function checkBeat() {
-    if (!analyser || beatData.length === 0) return false;
-    analyser.getByteFrequencyData(beatData);
-    // 低频带（前 1/4 频带）能量求和
-    let sum = 0;
-    const n = Math.max(2, Math.floor(beatData.length / 4));
-    for (let i = 0; i < n; i++) sum += beatData[i];
-    const avg = sum / n;
-    const now = Date.now();
-    // 能量高于阈值，且与上一次节拍间隔大于 250ms（防连跳）
-    if (avg > 62 && now - lastBeatCheck > 250) {
-      lastBeatCheck = now;
-      beatCooldown = 0;
-      return true;
+  function analyzeAudioFrame() {
+    const m = audioMonitor;
+    if (!m.analyser || !m.classifier) return;
+    try {
+      m.analyser.getByteTimeDomainData(m.timeBuf);
+      let sum = 0;
+      for (let i = 0; i < m.timeBuf.length; i++) {
+        const v = (m.timeBuf[i] - 128) / 128;
+        sum += v * v;
+      }
+      const rms = Math.sqrt(sum / m.timeBuf.length);
+
+      m.analyser.getByteFrequencyData(m.freqBuf);
+      const binHz = m.ctx.sampleRate / m.analyser.fftSize;
+      const band = (lo, hi) => {
+        const a = Math.max(1, Math.floor(lo / binHz));
+        const b = Math.min(m.freqBuf.length - 1, Math.ceil(hi / binHz));
+        let s = 0;
+        let n = 0;
+        for (let i = a; i <= b; i++) { s += m.freqBuf[i]; n++; }
+        return n ? s / n / 255 : 0;
+      };
+      const bass = band(40, 250);
+      const mid = band(250, 2000);
+      const high = band(2000, 8000);
+
+      // 音调性：窄带峰值越突出，越像“叮咚”提示音而不是噪声
+      const lo = Math.max(1, Math.floor(200 / binHz));
+      const hi = Math.min(m.freqBuf.length - 1, Math.floor(5000 / binHz));
+      let peak = 0;
+      let total = 0;
+      let count = 0;
+      for (let i = lo; i <= hi; i++) {
+        const v = m.freqBuf[i];
+        if (v > peak) peak = v;
+        total += v;
+        count++;
+      }
+      const avg = count ? total / count : 0;
+      const tonal = clamp01((peak - avg) / 140);
+
+      const suppressed = Date.now() < suppressAudioUntil;
+      const events = m.classifier.frame({
+        t: performance.now(),
+        rms,
+        bass,
+        mid,
+        high,
+        tonal,
+        suppressed,
+      });
+      for (const ev of events) handleAudioEvent(ev);
+
+      if (Date.now() - m.lastReportAt > 500) {
+        m.lastReportAt = Date.now();
+        reportAudioState();
+      }
+    } catch (e) { /* 单帧异常不影响检测 */ }
+  }
+
+  function handleAudioEvent(ev) {
+    switch (ev.type) {
+      case 'music-start':
+        audioMusicPlaying = true;
+        syncMusicMode();
+        break;
+      case 'music-stop':
+        audioMusicPlaying = false;
+        syncMusicMode();
+        break;
+      case 'beat':
+        if (musicMode) {
+          if (ev.bpm) applyBpm(ev.bpm);
+          beatBounce();
+        }
+        break;
+      case 'chime':
+        onChimeDetected(ev);
+        break;
+      case 'alarm':
+        onAlarmDetected();
+        break;
+      default:
+        break;
     }
-    return false;
+  }
+
+  function applyBpm(bpm) {
+    if (!bpm || bpm < 50 || bpm > 200) return;
+    currentBpm = Math.round(bpm);
+    // 每次摇摆占一拍
+    const dur = Math.max(0.3, Math.min(0.78, 60 / bpm));
+    petEl.style.setProperty('--beat-dur', dur.toFixed(3) + 's');
+  }
+
+  function beatBounce() {
+    petEl.classList.add('beat-bounce');
+    if (Math.random() < 0.22) burstEmojis(['♪', '♫'], 2);
+    setTimeout(() => petEl.classList.remove('beat-bounce'), 90);
+  }
+
+  // ---------- 音乐律动 ----------
+  function syncMusicMode() {
+    const on = (processMusicPlaying || audioMusicPlaying) && config.musicDance;
+    if (on && !musicMode) enterMusicMode();
+    else if (!on && musicMode) leaveMusicMode(false);
   }
 
   function enterMusicMode() {
@@ -422,14 +672,9 @@
     musicMode = true;
     setState('beat');
     showSign('🎵');
-    showBubble(pick(LINES.musicOn), 2200);
+    showBubble(pick(LINES.musicFound), 2400);
     burstEmojis(['🎵', '🎶', '♪'], 5);
-    if (Math.random() < 0.5) speak(pick(LINES.musicOn));
-    // 尝试真实音频分析
-    setupAudioAnalysis().then(() => {
-      if (analyser) beatData = new Uint8Array(analyser.frequencyBinCount);
-    });
-    // 律动节拍驱动
+    if (Math.random() < 0.4) speak(pick(LINES.musicFound));
     startBeatLoop();
   }
 
@@ -437,14 +682,8 @@
     if (!musicMode) return;
     musicMode = false;
     stopBeatLoop();
-    // 释放音频资源
-    try {
-      if (audioStream) { audioStream.getTracks().forEach((tr) => tr.stop()); }
-    } catch (e) { /* ignore */ }
-    audioStream = null;
-    audioCtx = null;
-    analyser = null;
-    beatData = new Uint8Array(0);
+    currentBpm = 0;
+    petEl.style.removeProperty('--beat-dur');
     if (currentState === 'beat') setState('idle');
     if (!silent) {
       showBubble(pick(LINES.musicOff), 2000);
@@ -454,20 +693,185 @@
 
   function startBeatLoop() {
     if (beatTimer) return;
+    // 没有真实音频分析时用固定节拍兜底；有分析器时由分类器节拍事件驱动
     beatTimer = setInterval(() => {
       if (!musicMode) return;
-      const isBeat = checkBeat();
-      if (isBeat || Math.random() < 0.22) {
-        // 节拍：给 body 一个瞬时的弹跳（依赖 CSS .beat-bounce）
-        petEl.classList.add('beat-bounce');
-        if (Math.random() < 0.25) burstEmojis(['♪', '♫'], 2);
-        setTimeout(() => petEl.classList.remove('beat-bounce'), 90);
-      }
-    }, 66); // ~15fps 节拍检测
+      if (audioMonitor.analyser) return;
+      beatBounce();
+    }, 500);
   }
+
   function stopBeatLoop() {
     if (beatTimer) { clearInterval(beatTimer); beatTimer = null; }
     petEl.classList.remove('beat-bounce');
+  }
+
+  // ---------- 消息提醒 ----------
+  const SOURCE_META = {
+    qq: { label: 'QQ', avatar: '🐧', cls: 'source-qq', lines: 'msgQQ' },
+    tim: { label: 'TIM', avatar: '🐧', cls: 'source-qq', lines: 'msgQQ' },
+    wechat: { label: '微信', avatar: '💬', cls: 'source-wechat', lines: 'msgWechat' },
+    weixin: { label: '微信', avatar: '💬', cls: 'source-wechat', lines: 'msgWechat' },
+    im: { label: '消息提醒', avatar: '🔔', cls: 'source-im', lines: 'msgGeneric' },
+  };
+  let msgCount = 0;
+  let msgHideTimer = null;
+  const lastMessageAt = new Map();
+
+  function resolveSourceMeta(source) {
+    const s = String(source || 'im').toLowerCase();
+    return SOURCE_META[s] || SOURCE_META.im;
+  }
+
+  function showMessageReminder(payload) {
+    const data = payload || {};
+    const raw = String(data.source || 'im').toLowerCase();
+    const group = String(data.group || (raw === 'weixin' ? 'wechat' : raw === 'tim' ? 'qq' : raw)).toLowerCase();
+    const meta = resolveSourceMeta(raw);
+    const now = Date.now();
+    // 声音和窗口标题可能同时报同一条消息，2.5 秒内同来源去重；手动测试不去重
+    if (data.via !== 'test' && now - (lastMessageAt.get(group) || 0) < 2500) return;
+    lastMessageAt.set(group, now);
+    msgCount = Math.min(99, msgCount + 1);
+    imContext = { source: raw, at: now };
+    lastInteractAt = now;
+    mood = Math.min(100, mood + 2);
+
+    const style = ['big', 'small', 'toast', 'badge'].includes(config.reminderStyle)
+      ? config.reminderStyle
+      : 'big';
+
+    // 提醒出现时收起工具条和旧对话气泡，避免重叠
+    toolbarEl.classList.add('hidden');
+    bubbleEl.classList.add('hidden');
+    if (curBubbleTimer) { clearTimeout(curBubbleTimer); curBubbleTimer = null; }
+
+    const title = String(data.title || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    msgAvatar.textContent = meta.avatar;
+    msgSource.textContent = meta.label;
+    msgTime.textContent = '刚刚';
+    msgTitle.textContent = title || `${meta.label} 有新消息`;
+    msgDetail.textContent = data.via === 'audio'
+      ? '听到提示音啦，快去看看是谁在找你～'
+      : '快去看看是谁在找你吧～';
+    msgCard.className = 'msg-card ' + meta.cls + ' style-' + style;
+
+    if (style === 'badge') {
+      msgCard.classList.add('hidden');
+      msgBadge.textContent = msgCount > 99 ? '99+' : String(msgCount);
+      msgBadge.classList.remove('hidden');
+      showSign(meta.avatar, 2200);
+    } else {
+      msgBadge.classList.add('hidden');
+      msgCard.classList.remove('hidden');
+    }
+
+    setState('happy', 1500);
+    burstEmojis(['💬', '✨', '🔔'], 3);
+    if (data.via !== 'manual') playNotifyChime(raw);
+    // 如果正在跟着音乐跳舞，提醒结束后回到律动状态
+    setTimeout(() => {
+      if (musicMode && currentState === 'idle') setState('beat');
+    }, 1600);
+
+    const line = pick(LINES[meta.lines] || LINES.msgGeneric);
+    // 提醒卡片/徽标本身已经呈现内容，不再叠加对话气泡；语音仍然播报
+    if (config.voiceEnabled && !config.mute) speak(line);
+
+    if (msgHideTimer) clearTimeout(msgHideTimer);
+    const ms = style === 'badge' ? 6500 : style === 'big' ? 7200 : 4300;
+    msgHideTimer = setTimeout(hideMessageReminder, ms);
+  }
+
+  function hideMessageReminder() {
+    msgCard.classList.add('hidden');
+    msgBadge.classList.add('hidden');
+    msgCount = 0;
+    if (msgHideTimer) { clearTimeout(msgHideTimer); msgHideTimer = null; }
+  }
+
+  // 自己合成的轻微提示音（不包含任何第三方音频素材）
+  function ensureToneCtx() {
+    if (!toneCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      toneCtx = new AC();
+    }
+    if (toneCtx.state === 'suspended') toneCtx.resume().catch(() => {});
+    return toneCtx;
+  }
+
+  function playNotifyChime(source) {
+    if (!config.notifySound || config.mute) return;
+    const ctx = ensureToneCtx();
+    if (!ctx) return;
+    const s = String(source || '');
+    // QQ：两声上行“滴滴”；微信：单声“叮”
+    const notes = s === 'qq' || s === 'tim'
+      ? [[880, 0, 0.09], [1174.7, 0.14, 0.12]]
+      : [[1046.5, 0, 0.20]];
+    try {
+      const now = ctx.currentTime;
+      for (const [freq, at, dur] of notes) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const t0 = now + at;
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.exponentialRampToValueAtTime(0.09, t0 + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t0);
+        osc.stop(t0 + dur + 0.03);
+      }
+    } catch (e) { /* ignore */ }
+    suppressSelfAudio(1000);
+  }
+
+  function onChimeDetected(ev) {
+    if (Date.now() < suppressAudioUntil) return;
+    const now = Date.now();
+    let source = '';
+    if (imContext.source && now - imContext.at < 120000) {
+      source = imContext.source;
+    } else if (/^(qq|tim|wechat|weixin)$/.test(lastForeground.name)) {
+      source = lastForeground.name;
+    }
+    if (!source) source = ev.double ? 'qq' : 'wechat';
+    showMessageReminder({ source, via: 'audio', title: '' });
+  }
+
+  // ---------- 警告音惊吓 ----------
+  let scareCooldownUntil = 0;
+  function triggerScare() {
+    if (!config.scareEffect) return;
+    const now = Date.now();
+    if (now < scareCooldownUntil) return;
+    scareCooldownUntil = now + 5000;
+    lastInteractAt = now;
+    mood = Math.max(0, mood - 6);
+    msgCard.classList.add('hidden');
+    msgBadge.classList.add('hidden');
+    petEl.classList.add('scared');
+    scareFlash.classList.remove('active');
+    void scareFlash.offsetWidth;
+    scareFlash.classList.add('active');
+    showSign('❗', 2200);
+    showBubble(pick(LINES.scare), 2400);
+    burstEmojis(['❗', '💥', '😱'], 5);
+    speak(pick(LINES.scare));
+    setTimeout(() => {
+      petEl.classList.remove('scared');
+      scareFlash.classList.remove('active');
+    }, 1500);
+  }
+
+  function onAlarmDetected() {
+    if (Date.now() < suppressAudioUntil) return;
+    if (!config.scareEffect) return;
+    triggerScare();
   }
 
   // ---------- 空闲搭话 / 情绪自主 ----------
@@ -569,6 +973,7 @@
   // ---------- 输入框（语音降级） ----------
   function openInput() {
     const box = document.createElement('div');
+    box.id = 'chatBox';
     box.style.cssText = `position:fixed;bottom:8px;left:50%;transform:translateX(-50%);display:flex;gap:6px;z-index:40;width:220px;`;
     const inp = document.createElement('input');
     inp.placeholder = '输入想对我说的…';
@@ -579,8 +984,9 @@
     box.appendChild(inp);
     box.appendChild(ok);
     document.body.appendChild(box);
+    refreshSolidParts();
     inp.focus();
-    const cleanup = () => { box.remove(); };
+    const cleanup = () => { box.remove(); refreshSolidParts(); };
     const send = () => {
       const text = inp.value.trim();
       cleanup();
@@ -628,10 +1034,54 @@
     if (act === 'dance') burstEmojis(['🎵', '💃', '🎶'], 6);
   }
 
-  // ---------- 拖拽移动（窗口实时跟随鼠标，全程可见） ----------
+  // ---------- 真实轮廓命中测试（点击穿透） ----------
+  // 窗口默认整窗鼠标穿透（主进程 setIgnoreMouseEvents(true, {forward:true})），
+  // 这里用 elementsFromPoint 判断指针是否落在真正有绘制的部件上：
+  //  - 身体/耳朵/手脚/尾巴独立判定，圆角与旋转由 Chromium 的命中测试处理；
+  //  - 耳朵之间、腿之间等透明缝隙不会拦截点击；
+  //  - 工具条、提醒卡片、语音输入框只有可见时才可点。
+  // 指针进入轮廓 -> 关闭穿透；离开轮廓 -> 恢复穿透。
+  const SOLID_SELECTOR = '.body, .ear, .arm, .leg, .tail, .toolbar, .tbtn, .msg-card, #chatBox';
+  let solidParts = [];
+  function refreshSolidParts() {
+    solidParts = Array.from(document.querySelectorAll(SOLID_SELECTOR));
+  }
+  refreshSolidParts();
+
+  function isSolidElement(el) {
+    if (!el || el.nodeType !== 1) return false;
+    for (const part of solidParts) {
+      if (el === part || part.contains(el)) return true;
+    }
+    return false;
+  }
+
+  function isInteractivePoint(x, y) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+    if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return false;
+    const stack = document.elementsFromPoint(x, y);
+    for (const el of stack) {
+      if (isSolidElement(el)) return true;
+    }
+    return false;
+  }
+
+  let mouseInteractive = false;
+  let lastPointer = { x: -1, y: -1 };
+  function setMouseInteractive(v) {
+    v = !!v;
+    if (v === mouseInteractive) return;
+    mouseInteractive = v;
+    try { window.deskPet.setIgnoreMouse(!v); } catch (e) { /* ignore */ }
+    document.body.classList.toggle('interactive', v);
+  }
+  setMouseInteractive(false); // 初始保持整窗穿透
+
+  // 拖拽移动（窗口实时跟随鼠标，全程可见）
   let drag = { on: false, sx: 0, sy: 0, wx: 0, wy: 0, moved: false, raf: 0 };
   petEl.addEventListener('mousedown', (e) => {
     if (e.button !== 0) return;
+    if (!isInteractivePoint(e.clientX, e.clientY)) return;
     drag.on = true;
     drag.moved = false;
     drag.sx = e.screenX;
@@ -672,17 +1122,56 @@
       const ny = drag.wy + (e.screenY - drag.sy);
       window.deskPet.moveWindow(nx, ny);
     }
+    setMouseInteractive(isInteractivePoint(e.clientX, e.clientY));
   });
 
-  // 点击 & 双击
-  petEl.addEventListener('click', (e) => { if (!drag.moved) onClicked(); });
-  petEl.addEventListener('dblclick', (e) => { if (!drag.moved) onDoubleClicked(); });
+  // 鼠标移动时按真实轮廓切换穿透 / 可点击
+  window.addEventListener('mousemove', (e) => {
+    lastPointer = { x: e.clientX, y: e.clientY };
+    if (drag.on) { setMouseInteractive(true); return; }
+    setMouseInteractive(isInteractivePoint(e.clientX, e.clientY));
+  });
 
-  // 右键菜单：切换工具条
+  // 指针不动、宠物自己跳舞移开时，也要在短暂延迟后恢复穿透
+  setInterval(() => {
+    if (drag.on || !mouseInteractive) return;
+    if (lastPointer.x < 0) return;
+    setMouseInteractive(isInteractivePoint(lastPointer.x, lastPointer.y));
+  }, 350);
+
+  // 指针离开窗口：恢复穿透，避免残留“可点击”状态挡住桌面
+  window.addEventListener('mouseout', (e) => {
+    if (e.relatedTarget) return;
+    if (!drag.on) setMouseInteractive(false);
+  });
+
+  // 点击 & 双击（只有点在真实轮廓上才响应，透明缝隙不触发）
+  petEl.addEventListener('click', (e) => {
+    if (drag.moved) return;
+    if (!isInteractivePoint(e.clientX, e.clientY)) return;
+    onClicked();
+  });
+  petEl.addEventListener('dblclick', (e) => {
+    if (drag.moved) return;
+    if (!isInteractivePoint(e.clientX, e.clientY)) return;
+    onDoubleClicked();
+  });
+
+  // 右键菜单：切换工具条（同样只响应轮廓内点击）
   petEl.addEventListener('contextmenu', (e) => {
+    if (!isInteractivePoint(e.clientX, e.clientY)) return;
     e.preventDefault();
-    toolbarEl.classList.toggle('hidden');
+    showToolbar(toolbarEl.classList.contains('hidden'));
   });
+
+  let toolbarHideTimer = null;
+  function showToolbar(show) {
+    toolbarEl.classList.toggle('hidden', !show);
+    if (toolbarHideTimer) { clearTimeout(toolbarHideTimer); toolbarHideTimer = null; }
+    if (show) {
+      toolbarHideTimer = setTimeout(() => toolbarEl.classList.add('hidden'), 9000);
+    }
+  }
 
   // ---------- 工具条按钮 ----------
   btnMic.addEventListener('click', toggleListening);
@@ -690,6 +1179,13 @@
   btnHide.addEventListener('click', () => window.deskPet.hidePet());
   btnQuit.addEventListener('click', () => {
     if (confirm('确定要退出桌面宠物吗？')) window.deskPet.quitApp();
+  });
+
+  // 消息提醒卡片
+  msgClose.addEventListener('click', hideMessageReminder);
+  msgOpen.addEventListener('click', hideMessageReminder);
+  msgCard.addEventListener('click', (e) => {
+    if (e.target === msgCard) hideMessageReminder();
   });
 
   document.addEventListener('click', (e) => {
@@ -744,15 +1240,21 @@
       else consecutiveWorkSec = 0;
     }
 
-    // ---- 音乐播放检测 -> 律动模式 ----
-    if (payload.music) {
-      const playing = payload.music.playing;
-      if (playing && !music.playing) {
-        enterMusicMode();
-      } else if (!playing && music.playing) {
-        leaveMusicMode(false);
+    // ---- 前台应用（用于把提示音归因到 QQ / 微信） ----
+    if (payload.current && payload.current.name) {
+      lastForeground = {
+        name: String(payload.current.name).toLowerCase(),
+        title: payload.current.title || '',
+      };
+      if (/^(qq|tim|wechat|weixin)$/.test(lastForeground.name)) {
+        imContext = { source: lastForeground.name, at: Date.now() };
       }
-      music = { playing, app: payload.music.app || '', title: payload.music.title || '' };
+    }
+
+    // ---- 音乐播放检测（播放器进程 + 系统音频，任一命中即跳舞） ----
+    if (payload.music) {
+      processMusicPlaying = !!payload.music.playing;
+      syncMusicMode();
     }
 
     if (!config.autoRemind || listening || musicMode) return;
@@ -811,29 +1313,121 @@
     }
   }
 
+  // ---------- 配置热更新 / 调试事件 ----------
+  function applyConfig(next) {
+    if (!next || typeof next !== 'object') return;
+    config = Object.assign({}, config, next);
+    if (audioMonitor.classifier && config.audioSensitivity != null) {
+      audioMonitor.classifier.setSensitivity(config.audioSensitivity);
+    }
+    if (!booted) return; // 初始加载由 init 统一安排音频启动
+    if (config.audioDetect) {
+      if (petVisible && !audioMonitor.running && !audioMonitor.pending) startAudioMonitor();
+    } else if (audioMonitor.running || audioMonitor.pending) {
+      stopAudioMonitor();
+    }
+    if (!config.musicDance) {
+      processMusicPlaying = false;
+      audioMusicPlaying = false;
+      syncMusicMode();
+    }
+  }
+
+  function handleTestEvent(kind) {
+    switch (String(kind || '')) {
+      case 'qq':
+        showMessageReminder({ source: 'qq', title: '好友「团团」给你发来一条消息', via: 'test' });
+        break;
+      case 'wechat':
+        showMessageReminder({ source: 'wechat', title: '妈妈：记得按时吃饭～', via: 'test' });
+        break;
+      case 'message':
+        showMessageReminder({ source: 'im', title: '你有一条新消息', via: 'test' });
+        break;
+      case 'warning':
+        if (!config.scareEffect) showBubble('惊吓效果在设置里关掉了哦～', 2200);
+        else triggerScare();
+        break;
+      case 'music':
+        if (!config.musicDance) { showBubble('音乐律动在设置里关掉了哦～'); break; }
+        audioMusicPlaying = true;
+        syncMusicMode();
+        setTimeout(() => {
+          audioMusicPlaying = false;
+          syncMusicMode();
+        }, 6000);
+        break;
+      default:
+        break;
+    }
+  }
+
   // ---------- 初始化 ----------
   async function init() {
+    let loaded = null;
     try {
-      config = await window.deskPet.getConfig();
+      loaded = await window.deskPet.getConfig();
     } catch (e) { /* 默认配置 */ }
+    if (loaded) applyConfig(loaded);
 
     try {
       stats = await window.deskPet.getStats();
       if (stats && stats.music) {
-        music = { playing: stats.music.playing, app: stats.music.app || '', title: stats.music.title || '' };
-        // 若启动时就在放歌，立即进入律动
-        setTimeout(() => {
-          if (music.playing) enterMusicMode();
-        }, 1200);
+        processMusicPlaying = !!stats.music.playing;
+        if (processMusicPlaying) setTimeout(syncMusicMode, 1200);
       }
     } catch (e) { /* ignore */ }
 
     window.deskPet.onStatsUpdate(onStatsUpdate);
+    if (window.deskPet.onNotifyMessage) window.deskPet.onNotifyMessage(showMessageReminder);
+    if (window.deskPet.onTestEvent) window.deskPet.onTestEvent(handleTestEvent);
+    if (window.deskPet.onConfigUpdate) window.deskPet.onConfigUpdate(applyConfig);
+
+    // 窗口显示/隐藏时同步鼠标穿透状态与音频检测，避免隐藏后还在后台“听声音”
+    if (window.deskPet.onMouseReset) {
+      window.deskPet.onMouseReset(() => {
+        mouseInteractive = false;
+        document.body.classList.remove('interactive');
+        // 窗口重新显示时鼠标可能正好停在宠物身上：主动查一次光标位置
+        setTimeout(refreshCursorHit, 120);
+      });
+    }
+
+    // 首次加载时鼠标可能已经停在宠物上（不使用户必须先动一下鼠标）
+    async function refreshCursorHit() {
+      try {
+        const c = await window.deskPet.getCursor();
+        if (c && c.inside && isInteractivePoint(c.x, c.y)) setMouseInteractive(true);
+      } catch (e) { /* ignore */ }
+    }
+    setTimeout(refreshCursorHit, 600);
+    if (window.deskPet.onPetVisibility) {
+      window.deskPet.onPetVisibility((visible) => {
+        petVisible = !!visible;
+        if (!visible) {
+          if (audioMonitor.running || audioMonitor.pending) stopAudioMonitor();
+        } else if (config.audioDetect && !audioMonitor.running && !audioMonitor.pending) {
+          startAudioMonitor();
+        }
+      });
+    }
+
+    // 系统音频检测：延迟启动，失败后允许用户点击宠物时重试（getDisplayMedia 需要用户手势的场景）
+    if (config.audioDetect) setTimeout(startAudioMonitor, 1500);
+    let lastAudioRetry = 0;
+    window.addEventListener('pointerdown', () => {
+      const now = Date.now();
+      if (!config.audioDetect || audioMonitor.running || audioMonitor.pending) return;
+      if (now - lastAudioRetry < 5000) return;
+      lastAudioRetry = now;
+      startAudioMonitor();
+    });
 
     // 启动问候
     setTimeout(() => {
-      showBubble(greetLine());
-      speak(greetLine());
+      const line = greetLine();
+      showBubble(line);
+      speak(line);
       burstEmojis(['✨', '💛'], 4);
       setState('wave', 2200);
     }, 800);
@@ -861,10 +1455,26 @@
     // 预热语音
     if (window.speechSynthesis) window.speechSynthesis.getVoices();
     window.speechSynthesis.onvoiceschanged = () => window.speechSynthesis.getVoices();
+
+    booted = true;
   }
 
-  // 暴露给调试
-  window.__pet = { setState, showBubble, burstEmojis, handleUserInput, enterMusicMode, leaveMusicMode };
+  // 暴露给调试 / 冒烟测试
+  window.__pet = {
+    setState,
+    showBubble,
+    burstEmojis,
+    handleUserInput,
+    enterMusicMode,
+    leaveMusicMode,
+    showMessageReminder,
+    triggerScare,
+    startAudioMonitor,
+    stopAudioMonitor,
+    getAudioState: () => (audioMonitor.classifier ? audioMonitor.classifier.getState() : null),
+  };
+  window.__petHitTest = isInteractivePoint;
+  window.__petAudio = audioMonitor;
 
   init();
 })();

@@ -152,6 +152,7 @@
       ? `当前应用：${fmtTitle(cur.title || cur.name || '--')} · ${categoryLabel(cur.category)}`
       : '当前应用：--';
     renderNet(payload.net);
+    renderAudio(payload.audio);
     $('statusPill').textContent = '● 监控中';
   }
 
@@ -173,6 +174,13 @@
     $('setMute').checked = !!cfg.mute;
     $('setRemindMin').value = cfg.remindIntervalMin || 45;
     $('setVoiceStyle').value = cfg.voiceStyle || 'default';
+    $('setAudioDetect').checked = cfg.audioDetect !== false;
+    $('setScare').checked = cfg.scareEffect !== false;
+    $('setNotifySound').checked = cfg.notifySound !== false;
+    $('setMicFallback').checked = !!cfg.audioMicFallback;
+    $('setAudioSens').value = cfg.audioSensitivity == null ? 60 : cfg.audioSensitivity;
+    $('audioSensVal').textContent = $('setAudioSens').value;
+    $('setReminderStyle').value = cfg.reminderStyle || 'big';
     $('setLlmProvider').value = (cfg.llm && cfg.llm.provider) || 'none';
     $('setLlmKey').value = (cfg.llm && cfg.llm.apiKey) || '';
     $('setLlmBase').value = (cfg.llm && cfg.llm.baseUrl) || '';
@@ -180,7 +188,7 @@
     refreshVoiceStatus(cfg.customVoice);
   }
 
-  async function saveSettings() {
+  async function saveSettings(silent) {
     const patch = {
       voiceEnabled: $('setVoice').checked,
       autoRemind: $('setRemind').checked,
@@ -190,6 +198,12 @@
       mute: $('setMute').checked,
       remindIntervalMin: Math.max(10, parseInt($('setRemindMin').value, 10) || 45),
       voiceStyle: $('setVoiceStyle').value,
+      audioDetect: $('setAudioDetect').checked,
+      audioSensitivity: parseInt($('setAudioSens').value, 10) || 0,
+      scareEffect: $('setScare').checked,
+      reminderStyle: $('setReminderStyle').value,
+      notifySound: $('setNotifySound').checked,
+      audioMicFallback: $('setMicFallback').checked,
       llm: {
         provider: $('setLlmProvider').value,
         apiKey: $('setLlmKey').value.trim(),
@@ -198,9 +212,36 @@
       },
     };
     await window.deskPet.setConfig(patch);
+    if (silent) return;
     const btn = $('btnSave');
     btn.textContent = '✅ 已保存';
     setTimeout(() => (btn.textContent = '💾 保存设置'), 1800);
+  }
+
+  // ---------- 音频状态 ----------
+  function renderAudio(audio) {
+    if (!audio) return;
+    const dot = $('audioDot');
+    const mode = audio.mode || 'off';
+    dot.className = 'audio-dot ' + (mode === 'loopback' ? 'ok' : mode === 'mic' ? 'warn' : mode === 'pending' ? 'pending' : mode === 'error' ? 'bad' : 'off');
+    const modeText = {
+      loopback: '系统音频回环已连接',
+      mic: '麦克风回退模式',
+      pending: '正在连接系统音频…',
+      error: '不可用',
+      off: '未开启',
+    }[mode] || '未启动';
+    let text = '音频检测：' + modeText;
+    if (mode === 'error' && audio.message) text += '（' + audio.message + '）';
+    else if (audio.music) text += ' · 检测到音乐';
+    if (audio.music && audio.bpm) text += ' ' + audio.bpm + ' BPM';
+    if (mode === 'loopback' && audio.message && audio.message !== '系统音频回环已连接') {
+      text += '（' + audio.message + '）';
+    }
+    $('audioStatus').textContent = text;
+    // RMS 通常只有 0.05~0.25，放大 4 倍让音量条更直观
+    const level = Math.max(0, Math.min(1, (audio.level || 0) * 4));
+    $('audioLevel').style.width = Math.round(level * 100) + '%';
   }
 
   // ===== 自定义录音 =====
@@ -295,7 +336,18 @@
     } catch (e) { /* ignore */ }
     await loadSettings();
     window.deskPet.onStatsUpdate(renderAll);
-    $('btnSave').addEventListener('click', saveSettings);
+    if (window.deskPet.onAudioUpdate) window.deskPet.onAudioUpdate(renderAudio);
+    $('btnSave').addEventListener('click', () => saveSettings(false));
+    $('setAudioSens').addEventListener('input', () => {
+      $('audioSensVal').textContent = $('setAudioSens').value;
+    });
+    // 效果测试：先静默保存当前设置，再通知宠物展示
+    document.querySelectorAll('[data-test]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        await saveSettings(true);
+        window.deskPet.testEvent(btn.dataset.test);
+      });
+    });
     $('btnRec').addEventListener('click', startRecording);
     $('btnRecStop').addEventListener('click', stopRecording);
     $('btnVoicePlay').addEventListener('click', playVoice);

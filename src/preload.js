@@ -6,6 +6,13 @@ contextBridge.exposeInMainWorld('deskPet', {
   getConfig: () => ipcRenderer.invoke('config:get'),
   setConfig: (patch) => ipcRenderer.invoke('config:set', patch),
 
+  // 配置热更新
+  onConfigUpdate: (cb) => {
+    const listener = (_e, cfg) => cb(cfg);
+    ipcRenderer.on('config:update', listener);
+    return () => ipcRenderer.removeListener('config:update', listener);
+  },
+
   // 统计
   getStats: () => ipcRenderer.invoke('stats:get'),
   onStatsUpdate: (cb) => {
@@ -13,6 +20,28 @@ contextBridge.exposeInMainWorld('deskPet', {
     ipcRenderer.on('stats:update', listener);
     return () => ipcRenderer.removeListener('stats:update', listener);
   },
+
+  // 音频检测状态
+  onAudioUpdate: (cb) => {
+    const listener = (_e, state) => cb(state);
+    ipcRenderer.on('audio:update', listener);
+    return () => ipcRenderer.removeListener('audio:update', listener);
+  },
+  reportAudioState: (state) => ipcRenderer.send('audio:state', state),
+
+  // 消息提醒（QQ/微信窗口标题监听）
+  onNotifyMessage: (cb) => {
+    const listener = (_e, payload) => cb(payload);
+    ipcRenderer.on('notify:message', listener);
+    return () => ipcRenderer.removeListener('notify:message', listener);
+  },
+  onTestEvent: (cb) => {
+    const listener = (_e, kind) => cb(kind);
+    ipcRenderer.on('pet:test-event', listener);
+    return () => ipcRenderer.removeListener('pet:test-event', listener);
+  },
+  testEvent: (kind) => ipcRenderer.send('pet:test-event', kind),
+  fakeMessage: (payload) => ipcRenderer.send('pet:fake-message', payload),
 
   // AI 对话（可选 LLM）
   askAI: (messages) => ipcRenderer.invoke('ai:chat', messages),
@@ -24,8 +53,20 @@ contextBridge.exposeInMainWorld('deskPet', {
   voiceRead: (name) => ipcRenderer.invoke('voice:read', name),
 
   // 窗口
+  onMouseReset: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('pet:mouse-reset', listener);
+    return () => ipcRenderer.removeListener('pet:mouse-reset', listener);
+  },
+  onPetVisibility: (cb) => {
+    const listener = (_e, visible) => cb(visible);
+    ipcRenderer.on('pet:visibility', listener);
+    return () => ipcRenderer.removeListener('pet:visibility', listener);
+  },
   moveWindow: (x, y) => ipcRenderer.invoke('window:moveTo', { x, y }),
   moveWindowFast: (x, y) => ipcRenderer.send('window:move', { x, y }),
+  getCursor: () => ipcRenderer.invoke('window:cursor'),
+  setIgnoreMouse: (ignore) => ipcRenderer.send('window:ignore-mouse', !!ignore),
   openDashboard: () => ipcRenderer.send('dashboard:open'),
   quitApp: () => ipcRenderer.send('pet:quit'),
   hidePet: () => ipcRenderer.send('pet:hide'),

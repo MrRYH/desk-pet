@@ -56,6 +56,41 @@
       </div>
     </section>
 
+    <!-- 声音检测与消息提醒 -->
+    <section class="card sound-card">
+      <h2>🔔 声音检测与消息提醒</h2>
+      <div class="audio-status">
+        <span class="audio-dot off" id="audioDot"></span>
+        <span id="audioStatus">音频检测：未启动</span>
+        <span class="audio-meter"><i id="audioLevel"></i></span>
+      </div>
+      <div class="settings">
+        <label class="row"><span>检测系统音频输出（音乐 / QQ微信提示音 / 警告音）</span><input type="checkbox" id="setAudioDetect" /></label>
+        <label class="row"><span>警告音惊吓效果（突然的大声音会吓一跳）</span><input type="checkbox" id="setScare" /></label>
+        <label class="row"><span>消息提示音（宠物自合成的轻微叮咚声）</span><input type="checkbox" id="setNotifySound" /></label>
+        <label class="row"><span>系统音频不可用时回退麦克风（会持续监听环境音）</span><input type="checkbox" id="setMicFallback" /></label>
+        <div class="row"><span>识别灵敏度（越高越容易触发）</span>
+          <span class="range-wrap"><input type="range" id="setAudioSens" min="0" max="100" step="5" value="60" /><b id="audioSensVal">60</b></span>
+        </div>
+        <div class="row"><span>消息提醒样式</span>
+          <select id="setReminderStyle">
+            <option value="big">大气泡（信息完整）</option>
+            <option value="small">小气泡（简洁）</option>
+            <option value="toast">角落 Toast</option>
+            <option value="badge">头顶徽标</option>
+          </select>
+        </div>
+      </div>
+      <div class="test-row">
+        <span>效果测试：</span>
+        <button class="mini-btn" type="button" data-test="qq">🐧 QQ 消息</button>
+        <button class="mini-btn" type="button" data-test="wechat">💬 微信消息</button>
+        <button class="mini-btn" type="button" data-test="warning">⚠️ 警告音</button>
+        <button class="mini-btn" type="button" data-test="music">🎵 音乐跳舞</button>
+      </div>
+      <div class="voice-tip">测试前会自动保存当前设置。音乐与提示音通过系统音频回环识别；若显示不可用，在宠物身上点一下即可重新授权。</div>
+    </section>
+
     <!-- 设置 -->
     <section class="card">
       <h2>⚙️ 设置</h2>
