@@ -67,6 +67,13 @@ contextBridge.exposeInMainWorld('deskPet', {
   moveWindowFast: (x, y) => ipcRenderer.send('window:move', { x, y }),
   getCursor: () => ipcRenderer.invoke('window:cursor'),
   setIgnoreMouse: (ignore) => ipcRenderer.send('window:ignore-mouse', !!ignore),
+
+  // Windows 光标轮询：主进程推送全局鼠标相对窗口坐标，渲染进程做轮廓命中
+  onCursorMove: (cb) => {
+    const listener = (_e, pos) => cb(pos);
+    ipcRenderer.on('pet:cursor', listener);
+    return () => ipcRenderer.removeListener('pet:cursor', listener);
+  },
   openDashboard: () => ipcRenderer.send('dashboard:open'),
   quitApp: () => ipcRenderer.send('pet:quit'),
   hidePet: () => ipcRenderer.send('pet:hide'),

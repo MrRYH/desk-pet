@@ -303,7 +303,8 @@ body { -webkit-app-region: no-drag; }
   background: radial-gradient(ellipse at center, rgba(0,0,0,.22) 0%, transparent 70%);
   border-radius: 50%;
   z-index: 0;
-  animation: shadowIdle 2.4s ease-in-out infinite;
+  /* 由 pet.js startIdleAnim 以 12fps 驱动，避免 60fps 常驻合成 */
+  will-change: transform, opacity;
 }
 @keyframes shadowIdle {
   0%, 100% { transform: translateX(-50%) scale(1); opacity: .8; }
@@ -331,7 +332,8 @@ body { -webkit-app-region: no-drag; }
   background: linear-gradient(160deg, #ffcf5e 0%, #ffb84d 60%, #f9a03f 100%);
   border-radius: 48% 48% 44% 44%;
   box-shadow: inset -10px -8px 0 rgba(230,130,40,.18), 0 6px 14px rgba(200,120,30,.30);
-  animation: breathe 2.4s ease-in-out infinite;
+  /* 由 pet.js startIdleAnim 以 12fps 驱动，避免 60fps 常驻合成 */
+  will-change: transform;
   transform-origin: 50% 90%;
 }
 @keyframes breathe {
@@ -494,7 +496,8 @@ body { -webkit-app-region: no-drag; }
   background: linear-gradient(160deg, #ffb84d, #f9a03f);
   transform: rotate(-20deg);
   transform-origin: 0 100%;
-  animation: tailWag 2.4s ease-in-out infinite;
+  /* 由 pet.js startIdleAnim 以 12fps 驱动，避免 60fps 常驻合成 */
+  will-change: transform;
   z-index: -1;
 }
 @keyframes tailWag {
@@ -522,7 +525,7 @@ body { -webkit-app-region: no-drag; }
 /* ---------- 状态动画 ---------- */
 
 /* 待机 */
-.state-idle .character { animation: idleBob 3s ease-in-out infinite; }
+.state-idle .character { will-change: transform; }
 @keyframes idleBob {
   0%, 100% { transform: translateX(-50%) translateY(0); }
   50%      { transform: translateX(-50%) translateY(-6px); }

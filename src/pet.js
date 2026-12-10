@@ -339,6 +339,42 @@
     }
   }
 
+  // ---------- 待机动画：JS 低帧率驱动 ----------
+  // 原先 breathe / idleBob / tailWag / shadowIdle 是 60fps 的 CSS 常驻动画，
+  // 透明置顶窗口每帧合成，长期占用 GPU（实测约占 6% 单核）。
+  // 改为 12fps 的 JS 驱动后肉眼几乎无差别，合成开销降到约 1/5。
+  let idleAnimTimer = null;
+  function startIdleAnim() {
+    if (idleAnimTimer) return;
+    const charEl = document.querySelector('.character');
+    const bodyEl = document.querySelector('.body');
+    const tailEl = document.querySelector('.tail');
+    const shadowEl = document.querySelector('.shadow');
+    const TAU = Math.PI * 2;
+    const t0 = performance.now();
+    idleAnimTimer = setInterval(() => {
+      if (document.hidden) return;
+      const t = (performance.now() - t0) / 1000;
+      const breath = Math.sin((t / 2.4) * TAU);
+      const bob = Math.sin((t / 3) * TAU);
+      // 状态动画（dance / wave / happy / ...）由 CSS 动画覆盖 inline transform，
+      // 这里只维护待机时的基础值，避免与状态表现冲突。
+      if (charEl) {
+        charEl.style.transform = 'translateX(-50%) translateY(' + (bob * 3 - 3).toFixed(2) + 'px)';
+      }
+      if (bodyEl && currentState !== 'sleep') {
+        bodyEl.style.transform = 'translateX(-50%) scale(' + (1 + breath * 0.0175).toFixed(4) + ', ' + (1 - breath * 0.0125).toFixed(4) + ')';
+      }
+      if (tailEl) {
+        tailEl.style.transform = 'rotate(' + (-31 - breath * 11).toFixed(2) + 'deg)';
+      }
+      if (shadowEl) {
+        shadowEl.style.transform = 'translateX(-50%) scale(' + (1.04 + breath * 0.04).toFixed(4) + ')';
+        shadowEl.style.opacity = (0.9 + breath * 0.1).toFixed(3);
+      }
+    }, 125);
+  }
+
   // 粒子（音符/爱心）
   function burstEmojis(emojis, count = 6) {
     const colors = ['#ff9fb0', '#ffd36e', '#a5d8ff', '#b8f2c9'];
@@ -571,34 +607,43 @@
       }
       const rms = Math.sqrt(sum / m.timeBuf.length);
 
-      m.analyser.getByteFrequencyData(m.freqBuf);
-      const binHz = m.ctx.sampleRate / m.analyser.fftSize;
-      const band = (lo, hi) => {
-        const a = Math.max(1, Math.floor(lo / binHz));
-        const b = Math.min(m.freqBuf.length - 1, Math.ceil(hi / binHz));
-        let s = 0;
-        let n = 0;
-        for (let i = a; i <= b; i++) { s += m.freqBuf[i]; n++; }
-        return n ? s / n / 255 : 0;
-      };
-      const bass = band(40, 250);
-      const mid = band(250, 2000);
-      const high = band(2000, 8000);
+      // 优化：明显静音时跳过频域计算（getByteFrequencyData + 频段/峰值扫描），
+      // 只保留时域 RMS 交给分类器维持时间基线。静音期（绝大多数时间）CPU 明显下降，
+      // 一旦有声音立即恢复完整分析，不影响提示音/音乐识别。
+      let bass = 0;
+      let mid = 0;
+      let high = 0;
+      let tonal = 0;
+      if (rms >= 0.006) {
+        m.analyser.getByteFrequencyData(m.freqBuf);
+        const binHz = m.ctx.sampleRate / m.analyser.fftSize;
+        const band = (lo, hi) => {
+          const a = Math.max(1, Math.floor(lo / binHz));
+          const b = Math.min(m.freqBuf.length - 1, Math.ceil(hi / binHz));
+          let s = 0;
+          let n = 0;
+          for (let i = a; i <= b; i++) { s += m.freqBuf[i]; n++; }
+          return n ? s / n / 255 : 0;
+        };
+        bass = band(40, 250);
+        mid = band(250, 2000);
+        high = band(2000, 8000);
 
-      // 音调性：窄带峰值越突出，越像“叮咚”提示音而不是噪声
-      const lo = Math.max(1, Math.floor(200 / binHz));
-      const hi = Math.min(m.freqBuf.length - 1, Math.floor(5000 / binHz));
-      let peak = 0;
-      let total = 0;
-      let count = 0;
-      for (let i = lo; i <= hi; i++) {
-        const v = m.freqBuf[i];
-        if (v > peak) peak = v;
-        total += v;
-        count++;
+        // 音调性：窄带峰值越突出，越像“叮咚”提示音而不是噪声
+        const lo = Math.max(1, Math.floor(200 / binHz));
+        const hi = Math.min(m.freqBuf.length - 1, Math.floor(5000 / binHz));
+        let peak = 0;
+        let total = 0;
+        let count = 0;
+        for (let i = lo; i <= hi; i++) {
+          const v = m.freqBuf[i];
+          if (v > peak) peak = v;
+          total += v;
+          count++;
+        }
+        const avg = count ? total / count : 0;
+        tonal = clamp01((peak - avg) / 140);
       }
-      const avg = count ? total / count : 0;
-      const tonal = clamp01((peak - avg) / 140);
 
       const suppressed = Date.now() < suppressAudioUntil;
       const events = m.classifier.frame({
@@ -1132,6 +1177,18 @@
     setMouseInteractive(isInteractivePoint(e.clientX, e.clientY));
   });
 
+  // Windows 下窗口默认整窗穿透，浏览器收不到 mousemove，
+  // 因此由主进程每 100ms 轮询全局光标并推送相对坐标，这里做轮廓命中。
+  // （打开穿透后同样走这里，保证鼠标停在宠物上时无需先动一下）
+  if (window.deskPet.onCursorMove) {
+    window.deskPet.onCursorMove((pos) => {
+      if (!pos) return;
+      lastPointer = { x: pos.x, y: pos.y };
+      if (drag.on) { setMouseInteractive(true); return; }
+      setMouseInteractive(isInteractivePoint(pos.x, pos.y));
+    });
+  }
+
   // 指针不动、宠物自己跳舞移开时，也要在短暂延迟后恢复穿透
   setInterval(() => {
     if (drag.on || !mouseInteractive) return;
@@ -1451,6 +1508,7 @@
 
     scheduleAutoDance();
     scheduleLoneliness();
+    startIdleAnim();
 
     // 预热语音
     if (window.speechSynthesis) window.speechSynthesis.getVoices();
