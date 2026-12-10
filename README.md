@@ -48,6 +48,17 @@ npm install
 npm start
 ```
 
+### ⚠️ 项目路径含中文时，请改用 `start-windows.cmd`
+Windows 上有一个坑：**如果 `electron.exe` 所在的路径含非 ASCII 字符（比如中文目录），系统托盘图标会注册失败**——`Tray` 对象创建正常、图标数据正常，但通知区域里什么都看不到（`tray.getBounds()` 返回全 0），日志里也只会看到一句自检提示。
+
+如果你的项目路径含中文，先用一次下面的命令准备纯 ASCII 运行环境（复制 electron 到 `%LOCALAPPDATA%\deskpet-runtime`，并为项目建一个 ASCII 软链接 `%LOCALAPPDATA%\deskpet-app`）：
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\sync-electron-runtime.ps1
+```
+之后用 `start-windows.cmd` 启动（双击即可）。升级 electron 或重装依赖后再跑一次同步脚本。
+
+> 另外 Windows 11 默认会把新出现的托盘图标收进「隐藏的图标」面板。应用启动后会把自己的图标标记为「在任务栏显示」；如果图标仍然只在折叠面板里，重启一次 explorer.exe 或到「设置 → 个性化 → 任务栏 → 其他系统托盘图标」手动打开即可。
+
 ### 打包含安装包（可选）
 ```bash
 npm run dist      # 生成 NSIS 安装包 + 便携版，输出到 dist/

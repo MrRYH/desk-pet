@@ -24,6 +24,11 @@ let dashWin = null;
 let tray = null;
 let monitorProc = null;
 let quitting = false;
+// 鼠标穿透状态与光标轮询（Windows 上 forward 无效，需主动轮询）
+let mouseIgnored = true;
+let cursorWatchTimer = null;
+// 上次推给渲染进程的光标坐标（窗口相对）。窗口移动时必须重置，否则会误判命中。
+let cursorLastSent = { x: -1, y: -1 };
 
 // 统计状态
 let stats = {
@@ -434,6 +439,7 @@ function createPetWindow() {
   petWin.on('show', () => {
     if (!petWin || petWin.isDestroyed()) return;
     petWin.setIgnoreMouseEvents(true, { forward: true });
+    mouseIgnored = true;
     petWin.webContents.send('pet:mouse-reset');
     petWin.webContents.send('pet:visibility', true);
   });
@@ -465,16 +471,65 @@ function createDashboardWindow() {
   dashWin.on('closed', () => { dashWin = null; });
 }
 
+// 把本进程的托盘图标标记为"在任务栏显示"（Windows 11 默认会把它收进溢出面板）。
+// 设置写在 HKCU\Control Panel\NotifyIconSettings 下对应 exe 的条目里，
+// explorer 只在启动时读取，所以首次设置后需要重启一次 explorer 才生效。
+function ensureTrayPromoted() {
+  if (process.platform !== 'win32') return;
+  try {
+    const exe = process.execPath;
+    if (/[^\x00-\x7F]/.test(exe)) {
+      console.warn('[tray] execPath contains non-ASCII characters, Windows may fail to register the tray icon:', exe);
+    }
+    const ps = [
+      '$k = "HKCU:\\Control Panel\\NotifyIconSettings";',
+      'if (Test-Path $k) {',
+      'Get-ChildItem $k | ForEach-Object {',
+      '$p = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue;',
+      "if ($p.ExecutablePath -eq '" + exe.replace(/'/g, "''") + "' -and $p.IsPromoted -ne 1) {",
+      'Set-ItemProperty $_.PSPath -Name IsPromoted -Value 1 -Type DWord',
+      '}',
+      '}',
+      '}',
+    ].join(' ');
+    require('child_process').execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 10000, windowsHide: true }, () => { /* ignore */ });
+  } catch (e) { /* 非关键路径，失败忽略 */ }
+}
+
 function createTray() {
+  // 托盘图标用 PNG（nativeImage 对 PNG 解码最稳），显示问题靠 AppUserModelId 解决
   const iconPath = path.join(__dirname, 'assets', 'tray.png');
   let icon;
-  if (fs.existsSync(iconPath)) {
-    icon = nativeImage.createFromPath(iconPath);
-  } else {
+  try {
+    if (fs.existsSync(iconPath)) {
+      icon = nativeImage.createFromPath(iconPath);
+      // Windows 托盘用 32x32 最稳妥，过大可能导致部分系统不显示
+      if (!icon.isEmpty() && (icon.getSize().width > 32 || icon.getSize().height > 32)) {
+        icon = icon.resize({ width: 32, height: 32 });
+      }
+    }
+  } catch (e) { /* 图片解析失败走兜底 */ }
+  if (!icon || icon.isEmpty()) {
     // 兜底：生成 16x16 的圆点图标
     icon = nativeImage.createEmpty();
   }
-  tray = new Tray(icon);
+  try {
+    tray = new Tray(icon);
+  } catch (e) {
+    console.error('tray create error:', e.message);
+    return;
+  }
+  // 调试日志：仅在图标异常或日志超过 64KB 时写入，避免长期运行无限增长
+  try {
+    const _fs = require('fs');
+    const _logPath = require('path').join(__dirname, '..', 'logs', 'tray.log');
+    let _sz = 0;
+    try { _sz = _fs.statSync(_logPath).size; } catch (e) { _sz = 0; }
+    if (icon.isEmpty() || _sz > 65536) {
+      if (_sz > 65536) { try { _fs.unlinkSync(_logPath); } catch (e) { /* ignore */ } }
+      _fs.appendFileSync(_logPath, new Date().toISOString() + ' tray created empty=' + icon.isEmpty() + ' size=' + JSON.stringify(icon.getSize()) + '\n');
+    }
+  } catch (e) { /* ignore */ }
   tray.setToolTip('桌面宠物');
   const menu = Menu.buildFromTemplate([
     { label: '显示/隐藏宠物', click: () => togglePet() },
@@ -484,6 +539,21 @@ function createTray() {
   ]);
   tray.setContextMenu(menu);
   tray.on('click', () => togglePet());
+  // 图标注册自检：Windows 上如果 exe 路径含非 ASCII 字符（比如中文目录），
+  // Shell_NotifyIcon 会静默失败——Tray 对象正常、图标数据正常，但通知区域里没有图标，
+  // 表现为 getBounds() 返回全 0。这里只在异常时记一条日志，正常时不写。
+  setTimeout(() => {
+    try {
+      const _b = tray.getBounds();
+      if (!_b || !_b.width || !_b.height) {
+        fs.appendFileSync(path.join(__dirname, '..', 'logs', 'tray.log'),
+          new Date().toISOString() + ' tray icon NOT registered by shell bounds=' + JSON.stringify(_b) + ' execPath=' + process.execPath + '\n');
+      }
+    } catch (e) { /* ignore */ }
+  }, 3000);
+  // Windows 11 默认把新出现的托盘图标收进"隐藏的图标"面板里，
+  // 这里把本进程的图标标记为在任务栏显示（explorer 重启后生效，之后一直有效）。
+  setTimeout(ensureTrayPromoted, 6000);
 }
 
 function togglePet() {
@@ -578,6 +648,7 @@ function registerIPC() {
   ipcMain.handle('window:moveTo', (e, pos) => {
     if (petWin && !petWin.isDestroyed() && pos && typeof pos.x === 'number') {
       petWin.setPosition(Math.round(pos.x), Math.round(pos.y), false);
+      cursorLastSent.x = -1; cursorLastSent.y = -1;
       // 记忆位置，重启后保持
       config.petPos = { x: Math.round(pos.x), y: Math.round(pos.y) };
       persistConfig();
@@ -589,6 +660,7 @@ function registerIPC() {
     // 拖拽实时移动（高频，不落盘）
     if (petWin && !petWin.isDestroyed() && pos && typeof pos.x === 'number') {
       petWin.setPosition(Math.round(pos.x), Math.round(pos.y), false);
+      cursorLastSent.x = -1; cursorLastSent.y = -1;
     }
   });
 
@@ -607,9 +679,39 @@ function registerIPC() {
     if (petWin && !petWin.isDestroyed()) {
       try {
         petWin.setIgnoreMouseEvents(!!ignore, { forward: true });
+        mouseIgnored = !!ignore;
       } catch (err) { /* 窗口正在销毁 */ }
     }
   });
+
+  // 光标轮询：Windows 上 setIgnoreMouseEvents 的 forward 参数无效，
+  // 整窗穿透后渲染进程收不到任何鼠标事件，因此改由主进程轮询全局光标，
+  // 把相对坐标推给渲染进程做真实轮廓命中，命中才关闭穿透。
+  // 优化：光标位置没变时跳过 IPC，避免静止时每 100ms 一次跨进程通信。
+  if (!cursorWatchTimer) {
+    cursorWatchTimer = setInterval(() => {
+      if (!petWin || petWin.isDestroyed() || !petWin.isVisible()) return;
+      let p;
+      try { p = screen.getCursorScreenPoint(); } catch (e) { return; }
+      const b = petWin.getBounds();
+      const x = p.x - b.x;
+      const y = p.y - b.y;
+      const inside = x >= 0 && x < b.width && y >= 0 && y < b.height;
+      if (!inside) {
+        // 光标离开窗口：确保恢复穿透，避免残留可点击状态
+        cursorLastSent.x = -1; cursorLastSent.y = -1;
+        if (!mouseIgnored) {
+          petWin.setIgnoreMouseEvents(true, { forward: true });
+          mouseIgnored = true;
+        }
+        return;
+      }
+      if (x === cursorLastSent.x && y === cursorLastSent.y) return; // 光标未移动，无需重复计算
+      cursorLastSent.x = x;
+      cursorLastSent.y = y;
+      try { petWin.webContents.send('pet:cursor', { x, y }); } catch (e) { /* ignore */ }
+    }, 100);
+  }
 
   // 渲染进程上报音频检测状态
   ipcMain.on('audio:state', (e, state) => {
@@ -641,6 +743,8 @@ function registerIPC() {
 }
 
 // ---------- 应用生命周期 ----------
+// Windows 下设置 AppUserModelId 可确保任务栏/托盘图标正确归类与显示
+app.setAppUserModelId('com.deskpet.app');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // Chromium 隐藏开关：让桌面捕获支持系统音频回环（macOS / Linux 需要，Windows 同时受益）
 app.commandLine.appendSwitch('enable-features', 'MacLoopbackAudioForScreenShare,PulseaudioLoopbackForScreenShare');
@@ -681,7 +785,6 @@ app.whenReady().then(() => {
   createPetWindow();
   createTray();
   startMonitor();
-
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createPetWindow();
