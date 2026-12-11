@@ -2,11 +2,12 @@
 // 职责：创建置顶悬浮宠物窗口（真实轮廓点击穿透）、系统监控守护(PowerShell)、使用时间分类统计、
 //       网络监控、系统音频回环授权、QQ/微信消息监听、托盘、IPC 桥
 
-const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, screen, session, desktopCapturer } = require('electron');
+const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, screen, session, desktopCapturer, powerMonitor } = require('electron');
 const { spawn } = require('child_process');
 const readline = require('readline');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const https = require('https');
 const http = require('http');
 const classify = require('./shared/process-rules');
@@ -49,6 +50,49 @@ let net = {
   totalTx: 0,
   history: [], // 最近 60 个采样点，用于折线图
 };
+
+// ---------- 机器体征（宠物"共生"表现的数据源） ----------
+// CPU 用 os.cpus() 的 times 差分计算，内存用 Electron 的 getSystemMemoryInfo，
+// 电源用 powerMonitor。全部在 Node 侧完成，不增加 PowerShell 守护进程的负担。
+let lastCpuSample = null;
+let vitalsLogged = false;
+function sampleVitals() {
+  let idle = 0;
+  let total = 0;
+  const cpus = os.cpus();
+  for (const c of cpus) {
+    const t = c.times;
+    idle += t.idle;
+    total += t.user + t.nice + t.sys + t.idle + t.irq;
+  }
+  let cpu = 0;
+  if (lastCpuSample) {
+    const dIdle = idle - lastCpuSample.idle;
+    const dTotal = total - lastCpuSample.total;
+    if (dTotal > 0) cpu = Math.max(0, Math.min(100, Math.round((1 - dIdle / dTotal) * 100)));
+  }
+  lastCpuSample = { idle, total };
+
+  let mem = 0;
+  try {
+    const mi = process.getSystemMemoryInfo();
+    if (mi && mi.total > 0) mem = Math.max(0, Math.min(100, Math.round((1 - mi.free / mi.total) * 100)));
+  } catch (e) { /* 非关键路径 */ }
+
+  let onBattery = false;
+  try { onBattery = powerMonitor.isOnBatteryPower(); } catch (e) { /* 台式机可能不支持 */ }
+
+  const out = { cpu, mem, onBattery };
+  // 自检：首次拿到有效采样时记一条，方便确认数据链路（正常时不重复写）
+  if (!vitalsLogged && (cpu > 0 || mem > 0)) {
+    vitalsLogged = true;
+    try {
+      fs.appendFileSync(path.join(__dirname, '..', 'logs', 'vitals.log'),
+        new Date().toISOString() + ' first sample ' + JSON.stringify(out) + '\n');
+    } catch (e) { /* ignore */ }
+  }
+  return out;
+}
 
 // 音乐播放状态（用于宠物跟着音乐律动）
 let musicState = {
@@ -342,6 +386,7 @@ function onMonitorTick(data) {
     },
     music: { playing: musicState.playing, app: musicState.app, title: musicState.title },
     audio: audioState,
+    vitals: sampleVitals(),
     uptimeSec: Math.round((now - stats.startedAt) / 1000),
   };
   broadcast('stats:update', payload);
@@ -434,6 +479,16 @@ function createPetWindow() {
   petWin.setIgnoreMouseEvents(true, { forward: true });
   petWin.setAlwaysOnTop(config.alwaysOnTop, config.alwaysOnTop ? config.topLevel : 'normal');
   petWin.loadFile(path.join(__dirname, 'pet.html'));
+
+  // 渲染进程的 warning / error 落到 logs/render.log，便于排查交互问题
+  petWin.webContents.on('console-message', (event, level, message, line, sourceId) => {
+    if (level >= 2) {
+      try {
+        fs.appendFileSync(path.join(__dirname, '..', 'logs', 'render.log'),
+          new Date().toISOString() + ' [' + level + '] ' + message + ' (' + sourceId + ':' + line + ')\n');
+      } catch (e) { /* ignore */ }
+    }
+  });
 
   // 重新显示后恢复“默认穿透”，避免上次关闭时的状态残留
   petWin.on('show', () => {
@@ -678,7 +733,10 @@ function registerIPC() {
   ipcMain.on('window:ignore-mouse', (e, ignore) => {
     if (petWin && !petWin.isDestroyed()) {
       try {
-        petWin.setIgnoreMouseEvents(!!ignore, { forward: true });
+        // forward 只在开启穿透时有效；关闭穿透时必须不带 options，
+        // 否则 Windows 上 WS_EX_TRANSPARENT 不会被清除（点击会一直穿透）。
+        if (ignore) petWin.setIgnoreMouseEvents(true, { forward: true });
+        else petWin.setIgnoreMouseEvents(false);
         mouseIgnored = !!ignore;
       } catch (err) { /* 窗口正在销毁 */ }
     }
@@ -698,12 +756,15 @@ function registerIPC() {
       const y = p.y - b.y;
       const inside = x >= 0 && x < b.width && y >= 0 && y < b.height;
       if (!inside) {
-        // 光标离开窗口：确保恢复穿透，避免残留可点击状态
+        // 光标离开窗口：恢复整窗穿透，并同步通知渲染进程重置可交互状态。
+        // 不同步的话，渲染进程的 mouseInteractive 仍是 true，去重逻辑会挡住下次进入，
+        // 表现为"离开一次后再也点不动"。
         cursorLastSent.x = -1; cursorLastSent.y = -1;
         if (!mouseIgnored) {
           petWin.setIgnoreMouseEvents(true, { forward: true });
           mouseIgnored = true;
         }
+        try { petWin.webContents.send('pet:mouse-reset'); } catch (e) { /* ignore */ }
         return;
       }
       if (x === cursorLastSent.x && y === cursorLastSent.y) return; // 光标未移动，无需重复计算

@@ -668,3 +668,45 @@ body.listening .bubble-inner {
   background: #fff7f9;
 }
 body.listening #btnMic { background: #ff5d7d; color: #fff; }
+
+/* ---------- 机器体征：它和你共用这台电脑 ---------- */
+/* CPU 高（空闲时）：身体小幅快速发抖 + 头顶冒汗 */
+.pet.state-idle.vital-hot .character {
+  animation: hotShiver .3s ease-in-out infinite;
+}
+@keyframes hotShiver {
+  0%, 100% { transform: translateX(-50%) translateX(-1.1px); }
+  50%      { transform: translateX(-50%) translateX(1.1px); }
+}
+.pet.state-idle.vital-hot .character::after {
+  content: "💧";
+  position: absolute;
+  top: 2px;
+  right: 6px;
+  font-size: 14px;
+  pointer-events: none;
+  animation: sweatDrop 1.7s ease-in infinite;
+}
+@keyframes sweatDrop {
+  0%   { opacity: 0; transform: translateY(-2px) scale(.7); }
+  20%  { opacity: 1; }
+  100% { opacity: 0; transform: translateY(20px) scale(1.05); }
+}
+
+/* 内存吃紧：整体往下压一点，像背了重物（律动弹跳时让位给 beat-bounce） */
+.pet.vital-heavy:not(.beat-bounce) { transform: translateX(-50%) translateY(4px); }
+.pet.vital-heavy .character::before {
+  content: "🎒";
+  position: absolute;
+  top: 48px;
+  right: -8px;
+  font-size: 17px;
+  pointer-events: none;
+  opacity: .9;
+}
+
+/* 电池供电：眼睛半眯，明显的"省电模式" */
+.pet.vital-drained .eye {
+  height: 15px;
+  border-radius: 50% 50% 40% 40%;
+}

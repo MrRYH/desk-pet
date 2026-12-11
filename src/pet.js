@@ -50,6 +50,43 @@
   let beatTimer = null;
   let currentBpm = 0;
 
+  // ---------- 机器体征（共生表现） ----------
+  // 它和你共用这台电脑：CPU 高会冒汗，内存吃紧会变沉，电池供电会省电。
+  // 只用身体语言表达，不弹窗；状态切换时最多两分钟说一句话。
+  const vitals = { cpu: 0, mem: 0, onBattery: false, hot: false, heavy: false, drained: false, lineAt: 0 };
+
+  function applyVitals(v) {
+    if (!v || typeof v !== 'object') return;
+    const now = Date.now();
+    vitals.cpu = Number(v.cpu) || 0;
+    vitals.mem = Number(v.mem) || 0;
+    vitals.onBattery = !!v.onBattery;
+
+    // 迟滞：进入用高阈值、退出用低阈值，避免在临界值上反复抖动
+    const hot = vitals.hot ? vitals.cpu >= 65 : vitals.cpu >= 80;
+    const heavy = vitals.heavy ? vitals.mem >= 82 : vitals.mem >= 88;
+    const drained = vitals.onBattery;
+
+    const enter = [];
+    if (hot && !vitals.hot) enter.push('hot');
+    if (heavy && !vitals.heavy) enter.push('heavy');
+    if (drained && !vitals.drained) enter.push('drained');
+    vitals.hot = hot;
+    vitals.heavy = heavy;
+    vitals.drained = drained;
+
+    petEl.classList.toggle('vital-hot', hot);
+    petEl.classList.toggle('vital-heavy', heavy);
+    petEl.classList.toggle('vital-drained', drained);
+
+    // 进入某个体征时，若正空闲且不吵，说一句就够
+    const first = enter[0];
+    if (first && now - vitals.lineAt > 120000 && currentState === 'idle' && !listening && !musicMode) {
+      vitals.lineAt = now;
+      showBubble(pick(LINES[first]), 3800);
+    }
+  }
+
   // 系统音频检测（loopback）
   const audioMonitor = {
     running: false,
@@ -180,6 +217,14 @@
     msgGeneric: ['有新的消息提醒哦～', '叮咚～好像有人找你！', '来消息啦，快去看看～'],
     scare: ['哇！吓我一跳！！', '什、什么声音！我心跳都漏了一拍！', '呜哇——吓死宝宝了！'],
     musicFound: ['检测到音乐输出，跟着节奏摇摆起来～', '音乐响起来啦！看我的舞步～', '这个节拍我喜欢，一起摇摆！'],
+    // 机器体征（共生）：不弹窗，只在状态切换时轻轻说一句
+    hot: ['呼…好烫！机器有点发烧，我跟着出点汗～', 'CPU 好忙呀，我也热得直冒汗…', '风扇转得好快，我陪你一起扛～'],
+    heavy: ['内存快满啦，我背得有点沉…', '感觉身上压了好多东西，帮我关几个窗口好不好～', '东西太多啦，我快走不动了…'],
+    drained: ['改用电池啦，我小声一点、省省电～', '省电模式开启，动作放慢一点点～'],
+    // 分区触摸：摸头 / 挠肚子 / 碰脚，反应各不相同
+    touchHead: ['摸摸头，好舒服～', '嘿嘿，被摸头啦！', '头顶暖暖的，好开心～', '再摸摸嘛，这里最舒服了～'],
+    touchBelly: ['呀！挠到痒痒肉了哈哈哈！', '肚子好痒～别挠啦！', '咯咯咯，笑到站不稳了～', '那里不行啦，太痒了！'],
+    touchFoot: ['别踩我脚啦～', '哎哟，脚脚被碰到了！', '跺跺脚！才不疼呢～', '脚是我的，轻一点嘛～'],
   };
 
   // ---------- 本地情绪对话引擎 ----------
@@ -355,8 +400,10 @@
     idleAnimTimer = setInterval(() => {
       if (document.hidden) return;
       const t = (performance.now() - t0) / 1000;
-      const breath = Math.sin((t / 2.4) * TAU);
-      const bob = Math.sin((t / 3) * TAU);
+      // 电池供电时动作幅度收小，看起来像在省电
+      const damp = vitals.drained ? 0.55 : 1;
+      const breath = Math.sin((t / 2.4) * TAU) * damp;
+      const bob = Math.sin((t / 3) * TAU) * damp;
       // 状态动画（dance / wave / happy / ...）由 CSS 动画覆盖 inline transform，
       // 这里只维护待机时的基础值，避免与状态表现冲突。
       if (charEl) {
@@ -412,15 +459,33 @@
     speak(pick(LINES.touched));
   }
 
-  function onClicked() {
+  // 点击位置分区：头 / 肚子 / 脚，反应各不相同（让它像活物，而不是一个按钮）
+  function touchZone(clientY) {
+    const bodyEl = document.querySelector('.body');
+    if (!bodyEl) return 'belly';
+    const r = bodyEl.getBoundingClientRect();
+    if (!r.height) return 'belly';
+    const p = (clientY - r.top) / r.height;
+    if (p < 0.34) return 'head';
+    if (p > 0.72) return 'foot';
+    return 'belly';
+  }
+
+  function onClicked(clientY) {
     lastInteractAt = Date.now();
     mood = Math.min(100, mood + 3);
-    const action = randAction();
-    setState(action, 1600);
-    const msg = pick(LINES.clicked);
+    const zone = touchZone(clientY);
+    const map = {
+      head: { state: 'happy', line: 'touchHead', emojis: ['💕', '✨'] },
+      belly: { state: 'happy', line: 'touchBelly', emojis: ['💕', '✨', '😆'] },
+      foot: { state: 'wave', line: 'touchFoot', emojis: ['✨', '⭐'] },
+    };
+    const hit = map[zone] || map.belly;
+    setState(hit.state, 1500);
+    const msg = pick(LINES[hit.line] || LINES.clicked);
     showBubble(msg);
     if (Math.random() < 0.55) speak(msg);
-    burstEmojis(['✨', '⭐'], 3);
+    burstEmojis(hit.emojis, 3);
     autoReplyIfIdle();
   }
 
@@ -1104,21 +1169,36 @@
   function isInteractivePoint(x, y) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
     if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return false;
-    const stack = document.elementsFromPoint(x, y);
-    for (const el of stack) {
-      if (isSolidElement(el)) return true;
+    // 容差采样：宠物待机会轻微浮动，轮廓临界点上命中会抖动。
+    // 中心点附近 ±6px 内任一采样命中即视为命中，避免点击在边缘失效。
+    const offs = [[0, 0], [-6, 0], [6, 0], [0, -6], [0, 6]];
+    for (const off of offs) {
+      const px = x + off[0];
+      const py = y + off[1];
+      if (px < 0 || py < 0 || px > window.innerWidth || py > window.innerHeight) continue;
+      const stack = document.elementsFromPoint(px, py);
+      for (const el of stack) {
+        if (isSolidElement(el)) return true;
+      }
     }
     return false;
   }
 
   let mouseInteractive = false;
   let lastPointer = { x: -1, y: -1 };
-  function setMouseInteractive(v) {
+  let missCount = 0;
+  function applyInteractive(v) {
     v = !!v;
     if (v === mouseInteractive) return;
     mouseInteractive = v;
+    missCount = 0;
     try { window.deskPet.setIgnoreMouse(!v); } catch (e) { /* ignore */ }
     document.body.classList.toggle('interactive', v);
+  }
+  // 只负责"开启可交互"；"恢复穿透"交给周期复核（连续多次不在轮廓上），
+  // 避免宠物待机浮动和 Electron 合成的 mouseout 造成瞬时误关、点击穿过去。
+  function setMouseInteractive(v) {
+    if (v) applyInteractive(true);
   }
   setMouseInteractive(false); // 初始保持整窗穿透
 
@@ -1149,13 +1229,7 @@
     }
   }
 
-  window.addEventListener('mousemove', (e) => {
-    if (!drag.on) return;
-    if (!drag.raf) {
-      drag.raf = requestAnimationFrame(() => dragFrame(e));
-    }
-  });
-  window.addEventListener('mouseup', (e) => {
+  function endDrag(e) {
     if (!drag.on) return;
     if (drag.raf) { cancelAnimationFrame(drag.raf); drag.raf = 0; }
     drag.on = false;
@@ -1168,13 +1242,32 @@
       window.deskPet.moveWindow(nx, ny);
     }
     setMouseInteractive(isInteractivePoint(e.clientX, e.clientY));
+  }
+
+  window.addEventListener('mousemove', (e) => {
+    if (!drag.on) return;
+    // 兜底：鼠标按键已松开但 mouseup 丢在窗口外时，立即结束拖拽，
+    // 否则拖拽状态会卡住，后续任何鼠标移动都会继续拖动窗口。
+    if (e.buttons === 0) { endDrag(e); return; }
+    if (!drag.raf) {
+      drag.raf = requestAnimationFrame(() => dragFrame(e));
+    }
+  });
+  window.addEventListener('mouseup', endDrag);
+  // 窗口失焦时结束拖拽，避免状态残留
+  window.addEventListener('blur', () => {
+    if (!drag.on) return;
+    if (drag.raf) { cancelAnimationFrame(drag.raf); drag.raf = 0; }
+    drag.on = false;
+    drag.moved = false;
+    petEl.style.transition = 'transform .12s ease';
+    petEl.style.transform = '';
   });
 
-  // 鼠标移动时按真实轮廓切换穿透 / 可点击
+  // 拖拽期间保持可交互；普通移动不在这里改状态（统一由主进程推送的光标坐标驱动，
+  // 避免窗口相对坐标与屏幕坐标混用导致判定漂移）
   window.addEventListener('mousemove', (e) => {
-    lastPointer = { x: e.clientX, y: e.clientY };
-    if (drag.on) { setMouseInteractive(true); return; }
-    setMouseInteractive(isInteractivePoint(e.clientX, e.clientY));
+    if (drag.on) setMouseInteractive(true);
   });
 
   // Windows 下窗口默认整窗穿透，浏览器收不到 mousemove，
@@ -1190,23 +1283,31 @@
   }
 
   // 指针不动、宠物自己跳舞移开时，也要在短暂延迟后恢复穿透
+  // 周期复核：光标落在轮廓上就保持可交互；连续多次不在轮廓上才恢复穿透。
+  // 宠物待机时会轻微浮动，单次命中失败不代表鼠标真的离开了，需要连续确认。
   setInterval(() => {
-    if (drag.on || !mouseInteractive) return;
+    if (drag.on) return;
     if (lastPointer.x < 0) return;
-    setMouseInteractive(isInteractivePoint(lastPointer.x, lastPointer.y));
-  }, 350);
+    if (isInteractivePoint(lastPointer.x, lastPointer.y)) {
+      missCount = 0;
+      if (!mouseInteractive) applyInteractive(true);
+      return;
+    }
+    if (!mouseInteractive) return;
+    missCount++;
+    if (missCount >= 2) applyInteractive(false);
+  }, 300);
 
-  // 指针离开窗口：恢复穿透，避免残留“可点击”状态挡住桌面
+  // 指针离开窗口：交给上面的周期复核处理（合成的 mouseout 不再直接关穿透）
   window.addEventListener('mouseout', (e) => {
     if (e.relatedTarget) return;
-    if (!drag.on) setMouseInteractive(false);
   });
 
   // 点击 & 双击（只有点在真实轮廓上才响应，透明缝隙不触发）
   petEl.addEventListener('click', (e) => {
     if (drag.moved) return;
     if (!isInteractivePoint(e.clientX, e.clientY)) return;
-    onClicked();
+    onClicked(e.clientY);
   });
   petEl.addEventListener('dblclick', (e) => {
     if (drag.moved) return;
@@ -1282,6 +1383,7 @@
 
   function onStatsUpdate(payload) {
     stats = payload;
+    applyVitals(payload.vitals);
     const cat = payload.current.category;
     const idle = payload.current.idle;
 
@@ -1443,7 +1545,10 @@
     // 窗口显示/隐藏时同步鼠标穿透状态与音频检测，避免隐藏后还在后台“听声音”
     if (window.deskPet.onMouseReset) {
       window.deskPet.onMouseReset(() => {
+        // 主进程已恢复整窗穿透，这里必须同步状态；否则去重逻辑会挡住下次进入
         mouseInteractive = false;
+        missCount = 0;
+        lastPointer = { x: -1, y: -1 };
         document.body.classList.remove('interactive');
         // 窗口重新显示时鼠标可能正好停在宠物身上：主动查一次光标位置
         setTimeout(refreshCursorHit, 120);
