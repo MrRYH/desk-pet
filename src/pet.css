@@ -710,3 +710,22 @@ body.listening #btnMic { background: #ff5d7d; color: #fff; }
   height: 15px;
   border-radius: 50% 50% 40% 40%;
 }
+
+/* ---------- 内在状态：饿 / 困只改外观，从不显示数字 ---------- */
+.pet.inner-hungry:not(.state-happy):not(.state-yawn) .mouth {
+  top: 78px;
+  border-bottom: none;
+  border-top: 3px solid #3a2b2b;
+  border-radius: 100% 100% 0 0;
+}
+.pet.inner-starving .body {
+  filter: saturate(.78) brightness(.97);
+}
+.pet.inner-sleepy:not(.state-happy):not(.state-yawn):not(.state-sleep) .eye {
+  top: 52px;
+  height: 13px;
+  border-radius: 50% 50% 45% 45%;
+}
+.pet.inner-sleepy:not(.state-happy):not(.state-yawn):not(.state-sleep) .eye .pupil {
+  height: 7px;
+}

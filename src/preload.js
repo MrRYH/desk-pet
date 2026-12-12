@@ -6,6 +6,10 @@ contextBridge.exposeInMainWorld('deskPet', {
   getConfig: () => ipcRenderer.invoke('config:get'),
   setConfig: (patch) => ipcRenderer.invoke('config:set', patch),
 
+  // 内在状态（饱食 / 精力 / 心情）：独立文件，跨重启保留
+  getPetState: () => ipcRenderer.invoke('state:get'),
+  setPetState: (state) => ipcRenderer.invoke('state:set', state),
+
   // 配置热更新
   onConfigUpdate: (cb) => {
     const listener = (_e, cfg) => cb(cfg);

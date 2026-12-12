@@ -87,6 +87,86 @@
     }
   }
 
+  // ---------- 内在状态（它自己的生命体征，与机器无关） ----------
+  // 饱食、精力随时间自然变化，关掉电脑也照样流逝（下次启动按时间差补偿）。
+  // 这些数值永远不显示给用户：饿和困只通过动作、表情、语气表现出来。
+  const inner = { satiety: 70, energy: 80, mood: 70, updatedAt: 0 };
+  const INNER_SAVE_MS = 5 * 60 * 1000;            // 落盘节流
+  const INNER_MAX_CATCHUP_MS = 12 * 3600 * 1000;  // 离线最多补偿 12 小时，否则开机就饿死了
+  let innerSaveAt = 0;
+
+  // 注意：文件后面另有一个 clamp01 是 0~1 归一化，这里用 clamp100 避免撞名
+  function clamp100(v) { return Math.max(0, Math.min(100, v)); }
+
+  function isNightHour(d) {
+    const h = d.getHours();
+    return h >= 0 && h < 7;
+  }
+
+  // 按真实流逝时间推进：饱食一直掉，精力白天消耗、深夜回血
+  function advanceInner(elapsedMs, at) {
+    const ms = Math.max(0, Math.min(elapsedMs, INNER_MAX_CATCHUP_MS));
+    const hours = ms / 3600000;
+    if (hours <= 0) return;
+    inner.satiety = clamp100(inner.satiety - 3.5 * hours);
+    const energyRate = isNightHour(at || new Date()) ? 12 : -4;
+    inner.energy = clamp100(inner.energy + energyRate * hours);
+    // 又饿又困，心情自然往下走；都不缺时慢慢回一点
+    const strain = (inner.satiety < 30 ? 1 : 0) + (inner.energy < 25 ? 1 : 0);
+    mood = clamp100(mood + (strain ? -1.6 * strain : 1) * hours);
+    inner.mood = mood;
+    inner.updatedAt = Date.now();
+  }
+
+  function innerFlags() {
+    return {
+      hungry: inner.satiety < 30,
+      starving: inner.satiety < 12,
+      sleepy: inner.energy < 22,
+      exhausted: inner.energy < 10,
+    };
+  }
+
+  // 只改外观，不报数字
+  function syncInnerLook() {
+    const f = innerFlags();
+    petEl.classList.toggle('inner-hungry', f.hungry);
+    petEl.classList.toggle('inner-starving', f.starving);
+    petEl.classList.toggle('inner-sleepy', f.sleepy);
+  }
+
+  function saveInner(force) {
+    const now = Date.now();
+    if (!force && now - innerSaveAt < INNER_SAVE_MS) return;
+    innerSaveAt = now;
+    inner.mood = mood;
+    try { window.deskPet.setPetState({ ...inner }); } catch (e) { /* ignore */ }
+  }
+
+  // 右键投喂：唯一能把它喂饱的方式，也是“养”的手感来源
+  let lastFeedAt = 0;
+  function feed() {
+    const now = Date.now();
+    if (now - lastFeedAt < 2500) return;
+    lastFeedAt = now;
+    const f = innerFlags();
+    if (inner.satiety >= 92) {
+      setState('happy', 1400);
+      showBubble('我还不饿呢～先放着吧！', 2400);
+      return;
+    }
+    inner.satiety = clamp100(inner.satiety + 32);
+    mood = clamp100(mood + 8);
+    setState('happy', 1800);
+    const line = pick(f.starving ? LINES.feedStarving : LINES.feed);
+    showBubble(line, 3200);
+    if (Math.random() < 0.7) speak(line);
+    burstEmojis(['🍎', '🍰', '✨'], 5);
+    lastInteractAt = now;
+    syncInnerLook();
+    saveInner(true);
+  }
+
   // 系统音频检测（loopback）
   const audioMonitor = {
     running: false,
@@ -164,6 +244,12 @@
     clicked: ['哇，戳我干嘛呀！', '嘻嘻，这是在跟我玩吗？', '再来一次嘛～', '啊呀～别戳啦，人家会害羞的！'],
     dblClick: ['哈哈哈，好痒啦！', '别闹啦～再来一次我就跳舞给你看！', '嘻嘻，双拼服务开启！'],
     sleep: ['晚安啦……呼……', '我先睡一小会儿……Zzz', '好困……眼睛要眯起来啦……'],
+    // 内在状态：饿了、困了、被投喂——它自己的事，跟机器无关
+    hungry: ['肚子有点空了…你有吃的吗？', '咕噜…刚刚是不是我肚子在叫？', '我想吃点什么了，你手边有零食没～', '饿饿…先吃点东西再干活吧！'],
+    starving: ['肚子饿扁了…真的没力气了…', '好饿好饿，我快站不住了…', '我已经很久没吃东西了…右键给我喂点吧', '咕噜咕噜——这是我肚子在抗议…'],
+    sleepy: ['有点困…眼睛快睁不开了…', '啊…（打了个哈欠）让我眯一会儿～', '困意上来了，动作都变慢了…', '你也要注意休息呀，别像我一样困成这样～'],
+    feed: ['哇！是给我的吗？谢谢～', '好好吃！感觉活过来了！', '呜…真香，我又有力气了！', '这一口太及时了，谢谢你！'],
+    feedStarving: ['终于有吃的了…我差点饿晕过去…', '谢谢谢谢！这是救命的一口！', '呜呜，我等这顿等好久了…'],
     wakeup: ['嗯？叫我吗？我醒啦！', '啊——睡得好舒服，主人找我什么事？', '呼——醒过来啦，精神满满！'],
     thanks: ['不客气呀～能帮到你我就开心！', '嘿嘿，这是我应该做的！', '你高兴我就高兴～', '能陪着你，就是我最大的快乐啦！'],
     who: ['我是你的桌面小伙伴呀，一只会跳舞的小团子！', '我是住在你电脑里的小精灵，最喜欢你了～'],
@@ -400,8 +486,8 @@
     idleAnimTimer = setInterval(() => {
       if (document.hidden) return;
       const t = (performance.now() - t0) / 1000;
-      // 电池供电时动作幅度收小，看起来像在省电
-      const damp = vitals.drained ? 0.55 : 1;
+      // 电池供电时动作幅度收小，看起来像在省电；困的时候也没力气大幅晃动
+      const damp = (vitals.drained ? 0.55 : 1) * (inner.energy < 22 ? 0.5 : 1);
       const breath = Math.sin((t / 2.4) * TAU) * damp;
       const bob = Math.sin((t / 3) * TAU) * damp;
       // 状态动画（dance / wave / happy / ...）由 CSS 动画覆盖 inline transform，
@@ -439,6 +525,14 @@
   }
 
   function randAction() {
+    const f = innerFlags();
+    // 状态影响它想干什么：饿极了、困极了就没心思跳舞
+    if (f.starving) return 'yawn';
+    if (f.sleepy) return Math.random() < 0.6 ? 'yawn' : 'think';
+    if (f.hungry) {
+      const hungryActs = ['wave', 'happy', 'yawn', 'think'];
+      return hungryActs[Math.floor(Math.random() * hungryActs.length)];
+    }
     const acts = ['dance', 'wave', 'happy', 'yawn', 'think'];
     return acts[Math.floor(Math.random() * acts.length)];
   }
@@ -473,7 +567,18 @@
 
   function onClicked(clientY) {
     lastInteractAt = Date.now();
-    mood = Math.min(100, mood + 3);
+    mood = clamp100(mood + 3);
+    const f = innerFlags();
+    // 饿的时候先惦记吃的，没心思玩；很饿时连闹的力气都没了
+    if (f.hungry && Math.random() < 0.6) {
+      const msg = pick(f.starving ? LINES.starving : LINES.hungry);
+      setState(f.starving ? 'yawn' : 'think', 1600);
+      showBubble(msg);
+      if (Math.random() < 0.5) speak(msg);
+      burstEmojis(['🍚', '💭'], 2);
+      autoReplyIfIdle();
+      return;
+    }
     const zone = touchZone(clientY);
     const map = {
       head: { state: 'happy', line: 'touchHead', emojis: ['💕', '✨'] },
@@ -487,6 +592,16 @@
     if (Math.random() < 0.55) speak(msg);
     burstEmojis(hit.emojis, 3);
     autoReplyIfIdle();
+  }
+
+  // 投喂入口（右键已被工具条占用，所以喂食放在工具条里）
+  const btnFeedEl = document.getElementById('btnFeed');
+  if (btnFeedEl) {
+    btnFeedEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      feed();
+      showToolbar(false);
+    });
   }
 
   function onDoubleClicked() {
@@ -506,7 +621,8 @@
     danceTimer = setTimeout(() => {
       if (!config.autoDance) { scheduleAutoDance(); return; }
       const idleSec = (Date.now() - lastInteractAt) / 1000;
-      const busy = listening || musicMode || currentState !== 'idle';
+      const busy = listening || musicMode || currentState !== 'idle'
+        || inner.satiety < 25 || inner.energy < 22;  // 饿着困着没心思跳舞
       if (idleSec > 30 && !busy) {
         setState('dance', 3000 + Math.random() * 2000);
         showBubble(pick(LINES.danceAuto));
@@ -1537,6 +1653,23 @@
       }
     } catch (e) { /* ignore */ }
 
+    // 内在状态：读回上次的饱食 / 精力，并把关机期间流逝的时间补上
+    try {
+      const saved = await window.deskPet.getPetState();
+      if (saved) {
+        const s = Number(saved.satiety);
+        const en = Number(saved.energy);
+        const mo = Number(saved.mood);
+        if (Number.isFinite(s)) inner.satiety = clamp100(s);
+        if (Number.isFinite(en)) inner.energy = clamp100(en);
+        if (Number.isFinite(mo)) mood = clamp100(mo);
+        const prevAt = Number(saved.updatedAt) || 0;
+        if (prevAt > 0) advanceInner(Date.now() - prevAt);
+        inner.mood = mood;
+      }
+    } catch (e) { /* ignore */ }
+    syncInnerLook();
+
     window.deskPet.onStatsUpdate(onStatsUpdate);
     if (window.deskPet.onNotifyMessage) window.deskPet.onNotifyMessage(showMessageReminder);
     if (window.deskPet.onTestEvent) window.deskPet.onTestEvent(handleTestEvent);
@@ -1614,6 +1747,34 @@
     scheduleAutoDance();
     scheduleLoneliness();
     startIdleAnim();
+
+    // 内在状态推进：每分钟按真实流逝算一次，每 5 分钟落盘
+    let lastInnerTick = Date.now();
+    setInterval(() => {
+      const now = Date.now();
+      advanceInner(now - lastInnerTick);
+      lastInnerTick = now;
+      syncInnerLook();
+      saveInner(false);
+    }, 60000);
+
+    // 饿了会主动开口，困了会自己念叨（有冷却，不啰嗦，也不打断你）
+    let lastNeedLineAt = 0;
+    setInterval(() => {
+      const now = Date.now();
+      if (now - lastNeedLineAt < 6 * 60000) return;
+      if (!petVisible || listening || musicMode || currentState !== 'idle') return;
+      if (now - lastInteractAt < 45000) return; // 刚被理过，别吵
+      const f = innerFlags();
+      let line = '';
+      if (f.starving) line = pick(LINES.starving);
+      else if (f.sleepy) line = pick(LINES.sleepy);
+      else if (f.hungry) line = pick(LINES.hungry);
+      if (!line) return;
+      lastNeedLineAt = now;
+      setState(f.sleepy ? 'yawn' : 'think', 2200);
+      showBubble(line, 4200);
+    }, 180000);
 
     // 预热语音
     if (window.speechSynthesis) window.speechSynthesis.getVoices();

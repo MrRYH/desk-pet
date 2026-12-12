@@ -17,6 +17,7 @@ const { isMusicApp } = require('./shared/process-rules');
 const dataDir = path.join(app.getPath('userData'), 'data');
 const statsFile = path.join(dataDir, 'stats.json');
 const configFile = path.join(dataDir, 'config.json');
+const petStateFile = path.join(dataDir, 'pet-state.json');
 const voiceDir = path.join(dataDir, 'voices');
 
 // ---------- 全局状态 ----------
@@ -190,6 +191,28 @@ function persistStats() {
   ensureDir(dataDir);
   try {
     fs.writeFileSync(statsFile, JSON.stringify(stats, null, 2), 'utf8');
+  } catch (e) { /* ignore */ }
+}
+
+// ---------- 宠物的内在状态（会自己演化的生命体征） ----------
+// 饱食 / 精力 / 心情随时间流逝，关掉电脑也在变（下次启动按时间差补偿）。
+// 只用来驱动它的行为和语气，不显示任何数字——情绪应该藏在行为里。
+const petStateDefaults = { satiety: 70, energy: 80, mood: 70, updatedAt: 0 };
+
+function loadPetState() {
+  try {
+    if (fs.existsSync(petStateFile)) {
+      const raw = JSON.parse(fs.readFileSync(petStateFile, 'utf8'));
+      return { ...petStateDefaults, ...raw };
+    }
+  } catch (e) { /* ignore corrupted */ }
+  return { ...petStateDefaults };
+}
+
+function persistPetState(state) {
+  ensureDir(dataDir);
+  try {
+    fs.writeFileSync(petStateFile, JSON.stringify(state, null, 2), 'utf8');
   } catch (e) { /* ignore */ }
 }
 
@@ -481,13 +504,21 @@ function createPetWindow() {
   petWin.loadFile(path.join(__dirname, 'pet.html'));
 
   // 渲染进程的 warning / error 落到 logs/render.log，便于排查交互问题
-  petWin.webContents.on('console-message', (event, level, message, line, sourceId) => {
-    if (level >= 2) {
-      try {
-        fs.appendFileSync(path.join(__dirname, '..', 'logs', 'render.log'),
-          new Date().toISOString() + ' [' + level + '] ' + message + ' (' + sourceId + ':' + line + ')\n');
-      } catch (e) { /* ignore */ }
+  // 注意：Electron 28+ 的事件签名是 (event, details)，旧版是 (event, level, message, line, sourceId)
+  petWin.webContents.on('console-message', (...args) => {
+    const d = args[1];
+    let level, message, sourceId, line;
+    if (d && typeof d === 'object' && 'message' in d) {
+      level = d.level; message = d.message; sourceId = d.sourceId; line = d.lineNumber;
+    } else {
+      level = args[1]; message = args[2]; line = args[3]; sourceId = args[4];
     }
+    const bad = level === 'warning' || level === 'error' || (typeof level === 'number' && level >= 2);
+    if (!bad) return;
+    try {
+      fs.appendFileSync(path.join(__dirname, '..', 'logs', 'render.log'),
+        new Date().toISOString() + ' [' + level + '] ' + message + ' (' + sourceId + ':' + line + ')\n');
+    } catch (e) { /* ignore */ }
   });
 
   // 重新显示后恢复“默认穿透”，避免上次关闭时的状态残留
@@ -633,6 +664,10 @@ function registerIPC() {
     }
     return config;
   });
+
+  // 内在状态：独立文件，不混进 config，避免广播 config:update 造成回环
+  ipcMain.handle('state:get', () => loadPetState());
+  ipcMain.handle('state:set', (e, state) => { persistPetState(state || {}); return true; });
 
   ipcMain.handle('stats:get', () => ({
     today: stats.today,
