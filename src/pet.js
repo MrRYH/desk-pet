@@ -90,7 +90,7 @@
   // ---------- 内在状态（它自己的生命体征，与机器无关） ----------
   // 饱食、精力随时间自然变化，关掉电脑也照样流逝（下次启动按时间差补偿）。
   // 这些数值永远不显示给用户：饿和困只通过动作、表情、语气表现出来。
-  const inner = { satiety: 70, energy: 80, mood: 70, updatedAt: 0 };
+  const inner = { satiety: 70, energy: 80, mood: 70, updatedAt: 0, lastSeenAt: 0 };
   const INNER_SAVE_MS = 5 * 60 * 1000;            // 落盘节流
   const INNER_MAX_CATCHUP_MS = 12 * 3600 * 1000;  // 离线最多补偿 12 小时，否则开机就饿死了
   let innerSaveAt = 0;
@@ -140,6 +140,8 @@
     if (!force && now - innerSaveAt < INNER_SAVE_MS) return;
     innerSaveAt = now;
     inner.mood = mood;
+    // 记下最后一次被理的时间，下次启动它就知道你离开了多久
+    inner.lastSeenAt = lastInteractAt;
     try { window.deskPet.setPetState({ ...inner }); } catch (e) { /* ignore */ }
   }
 
@@ -245,8 +247,12 @@
     dblClick: ['哈哈哈，好痒啦！', '别闹啦～再来一次我就跳舞给你看！', '嘻嘻，双拼服务开启！'],
     sleep: ['晚安啦……呼……', '我先睡一小会儿……Zzz', '好困……眼睛要眯起来啦……'],
     // 内在状态：饿了、困了、被投喂——它自己的事，跟机器无关
+    // 它记得你离开了多久（跨天的时间感，比"饿"更接近关系）
+    backLong: ['好久不见…我还以为你把我忘了。', '你终于回来了！我都快数不清等了多久…', '这么多天…一个人在这儿，好安静啊。'],
+    backDay: ['你回来啦！我一直在这儿等你～', '终于见到你了！今天过得怎么样？', '你来啦～我正想着你呢。'],
+    backShort: ['刚刚去哪儿啦？', '你回来了～我还以为你要出门很久。'],
     hungry: ['肚子有点空了…你有吃的吗？', '咕噜…刚刚是不是我肚子在叫？', '我想吃点什么了，你手边有零食没～', '饿饿…先吃点东西再干活吧！'],
-    starving: ['肚子饿扁了…真的没力气了…', '好饿好饿，我快站不住了…', '我已经很久没吃东西了…右键给我喂点吧', '咕噜咕噜——这是我肚子在抗议…'],
+    starving: ['肚子饿扁了…真的没力气了…', '好饿好饿，我快站不住了…', '我已经很久没吃东西了…工具条里的苹果能给我吗', '咕噜咕噜——这是我肚子在抗议…'],
     sleepy: ['有点困…眼睛快睁不开了…', '啊…（打了个哈欠）让我眯一会儿～', '困意上来了，动作都变慢了…', '你也要注意休息呀，别像我一样困成这样～'],
     feed: ['哇！是给我的吗？谢谢～', '好好吃！感觉活过来了！', '呜…真香，我又有力气了！', '这一口太及时了，谢谢你！'],
     feedStarving: ['终于有吃的了…我差点饿晕过去…', '谢谢谢谢！这是救命的一口！', '呜呜，我等这顿等好久了…'],
@@ -1127,10 +1133,12 @@
     lonelinessTimer = setTimeout(() => {
       const idleSec = (Date.now() - lastInteractAt) / 1000;
       if (idleSec > 6 * 60 && !listening && !musicMode) {
-        mood = Math.max(20, mood - 8);
+        // 被冷落会失落，但留个底线：不该让主人回来看到一蹶不振的它
+        if (mood > 35) mood = Math.max(35, mood - 3);
         setState('wave', 2400);
-        showBubble(pick(LINES.lonely));
-        speak(pick(LINES.lonely));
+        const line = pick(LINES.lonely);
+        showBubble(line);
+        speak(line);
       }
       scheduleLoneliness();
     }, 5 * 60 * 1000);
@@ -1665,10 +1673,35 @@
         if (Number.isFinite(mo)) mood = clamp100(mo);
         const prevAt = Number(saved.updatedAt) || 0;
         if (prevAt > 0) advanceInner(Date.now() - prevAt);
+        inner.lastSeenAt = Number(saved.lastSeenAt) || 0;
         inner.mood = mood;
       }
     } catch (e) { /* ignore */ }
     syncInnerLook();
+
+    // 它记得你离开了多久：跨天的时间感，是"被养着"和"被使用"的区别
+    const gapMs = inner.lastSeenAt ? Date.now() - inner.lastSeenAt : 0;
+    if (gapMs > 3 * 86400000) {
+      mood = clamp100(mood - 10);
+      setTimeout(() => {
+        setState('wave', 2800);
+        const line = pick(LINES.backLong);
+        showBubble(line, 5200);
+        speak(line);
+      }, 3600);
+    } else if (gapMs > 12 * 3600000) {
+      setTimeout(() => {
+        setState('happy', 2600);
+        const line = pick(LINES.backDay);
+        showBubble(line, 4600);
+        speak(line);
+      }, 3600);
+    } else if (gapMs > 2 * 3600000) {
+      setTimeout(() => {
+        setState('wave', 2200);
+        showBubble(pick(LINES.backShort), 3800);
+      }, 3600);
+    }
 
     window.deskPet.onStatsUpdate(onStatsUpdate);
     if (window.deskPet.onNotifyMessage) window.deskPet.onNotifyMessage(showMessageReminder);

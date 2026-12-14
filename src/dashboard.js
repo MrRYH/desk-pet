@@ -356,6 +356,44 @@
     const cfg = await window.deskPet.getConfig();
     if (cfg.customVoice) latestVoiceDataUrl = await window.deskPet.voiceRead(cfg.customVoice);
     setInterval(() => { if (latest) renderAll(latest); }, 15000);
+
+    // 它的状态：宠物自己不报数字，只在仪表盘上给主人看
+    refreshPetState();
+    setInterval(refreshPetState, 10000);
+  }
+
+  // 把三个数值翻译成人话，避免主人盯着数字算
+  function describeInner(s) {
+    const parts = [];
+    if (s.satiety < 12) parts.push('饿得快撑不住了');
+    else if (s.satiety < 30) parts.push('有点饿');
+    else if (s.satiety > 88) parts.push('吃得很饱');
+    if (s.energy < 10) parts.push('困得眼睛都睁不开');
+    else if (s.energy < 22) parts.push('有点困');
+    else if (s.energy > 85) parts.push('精神很好');
+    if (!parts.length) {
+      parts.push(s.mood > 70 ? '心情不错' : s.mood > 40 ? '还算平静' : '有点低落');
+    }
+    return '它现在' + parts.join('，') + '。';
+  }
+
+  async function refreshPetState() {
+    try {
+      const s = await window.deskPet.getPetState();
+      if (!s) return;
+      const setBar = (elId, txtId, val) => {
+        const v = Math.max(0, Math.min(100, Number(val) || 0));
+        const bar = $(elId);
+        if (bar) bar.style.width = v + '%';
+        const txt = $(txtId);
+        if (txt) txt.textContent = Math.round(v);
+      };
+      setBar('vSatiety', 'vSatietyTxt', s.satiety);
+      setBar('vEnergy', 'vEnergyTxt', s.energy);
+      setBar('vMood', 'vMoodTxt', s.mood);
+      const line = $('petMoodLine');
+      if (line) line.textContent = describeInner(s);
+    } catch (e) { /* ignore */ }
   }
 
   init();

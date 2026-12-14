@@ -40,6 +40,39 @@ main { padding: 22px 26px 40px; max-width: 900px; margin: 0 auto; }
 }
 .card h2 { font-size: 16px; margin-bottom: 14px; color: #b4556b; }
 
+/* ---------- 它的状态 ---------- */
+.pet-vitals { display: flex; flex-direction: column; gap: 10px; }
+.vital { display: flex; align-items: center; gap: 12px; }
+.vital-label { width: 42px; font-size: 13px; color: #8a6b73; flex: 0 0 auto; }
+.vital-bar {
+  flex: 1 1 auto;
+  height: 12px;
+  border-radius: 99px;
+  background: rgba(240,220,226,.9);
+  overflow: hidden;
+}
+.vital-bar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  border-radius: 99px;
+  transition: width .6s ease;
+}
+.vital-bar .v-satiety { background: linear-gradient(90deg,#ffc46b,#ff9f43); }
+.vital-bar .v-energy { background: linear-gradient(90deg,#8fd3ff,#4aa8f0); }
+.vital-bar .v-mood { background: linear-gradient(90deg,#ffb3c9,#ff7aa2); }
+.vital b { width: 34px; text-align: right; font-size: 13px; color: #7a5a62; flex: 0 0 auto; }
+.pet-mood-line {
+  margin-top: 14px;
+  font-size: 14px;
+  color: #6b4a52;
+  background: rgba(255,240,244,.8);
+  border-radius: 12px;
+  padding: 10px 14px;
+}
+.pet-tip { margin-top: 10px; font-size: 12px; color: #a58b91; line-height: 1.6; }
+
+
 .time-grid {
   display: grid;
   grid-template-columns: repeat(5, 1fr);

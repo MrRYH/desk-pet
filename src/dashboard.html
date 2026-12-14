@@ -19,6 +19,30 @@
   </header>
 
   <main>
+    <!-- 它的状态：宠物自己不报数字，这里是唯一能看到的地方 -->
+    <section class="card pet-card">
+      <h2>🐾 它的状态</h2>
+      <div class="pet-vitals">
+        <div class="vital">
+          <span class="vital-label">饱食</span>
+          <span class="vital-bar"><i id="vSatiety" class="v-satiety"></i></span>
+          <b id="vSatietyTxt">--</b>
+        </div>
+        <div class="vital">
+          <span class="vital-label">精力</span>
+          <span class="vital-bar"><i id="vEnergy" class="v-energy"></i></span>
+          <b id="vEnergyTxt">--</b>
+        </div>
+        <div class="vital">
+          <span class="vital-label">心情</span>
+          <span class="vital-bar"><i id="vMood" class="v-mood"></i></span>
+          <b id="vMoodTxt">--</b>
+        </div>
+      </div>
+      <div class="pet-mood-line" id="petMoodLine">正在读取它的状态…</div>
+      <div class="pet-tip">它在桌面上不会报任何数字，这里是唯一能看到的地方。饿了就在宠物身上点右键，点 🍎 喂它。</div>
+    </section>
+
     <!-- 时间统计卡片 -->
     <section class="card time-card">
       <h2>⏱ 今日使用时间</h2>
