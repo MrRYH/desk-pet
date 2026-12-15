@@ -245,6 +245,7 @@
     mode: 'off',            // off | loopback | mic | error
     ctx: null,
     stream: null,
+    track: null,
     sourceNode: null,
     analyser: null,
     timeBuf: null,
@@ -742,6 +743,73 @@
     } catch (e) { /* ignore */ }
   }
 
+  // ---------- 音频失效看门狗 + 退避重连 ----------
+  // 插拔耳机、切换默认输出设备、声卡驱动重启后，AudioContext 会静默失效：
+  // 分析器从此只返回静音，但 running / mode 仍是 loopback，界面上看不出任何异常。
+  // 这里监听“上下文被关闭/中断”和“音轨被系统结束”，失效时按退避重连；
+  // 重连到上限就明确上报 error，等用户点击宠物再试（避免无限刷 getDisplayMedia）。
+  const AUDIO_RETRY_DELAYS = [2000, 5000, 15000];
+  const AUDIO_RETRY_MAX = 4;
+  let audioRetryCount = 0;
+  let audioRetryTimer = null;
+
+  function clearAudioRetry() {
+    if (audioRetryTimer) { clearTimeout(audioRetryTimer); audioRetryTimer = null; }
+  }
+
+  function resetAudioRetry() {
+    clearAudioRetry();
+    audioRetryCount = 0;
+  }
+
+  function scheduleAudioRestart(reason) {
+    if (audioRetryTimer) return;
+    if (!config.audioDetect || !petVisible) return;
+    if (audioRetryCount >= AUDIO_RETRY_MAX) {
+      audioMonitor.mode = 'error';
+      audioMonitor.lastError = (reason || '音频设备中断') + '，已停止自动重连（点一下我重试）';
+      reportAudioState();
+      return;
+    }
+    const delay = AUDIO_RETRY_DELAYS[Math.min(audioRetryCount, AUDIO_RETRY_DELAYS.length - 1)];
+    audioRetryCount += 1;
+    audioMonitor.mode = 'pending';
+    audioMonitor.lastError = (reason || '音频设备中断') + '，' + Math.round(delay / 1000) + ' 秒后重连';
+    reportAudioState();
+    audioRetryTimer = setTimeout(() => {
+      audioRetryTimer = null;
+      if (!config.audioDetect || !petVisible) return;
+      stopAudioMonitor(true); // 释放失效的设备，但不把状态刷成“未开启”
+      startAudioMonitor();
+    }, delay);
+  }
+
+  // 设备层面失效：先彻底释放旧对象（否则 running 会挡住重连），再排退避重连
+  function onAudioBroken(reason) {
+    if (!audioMonitor.running) return;
+    if (!config.audioDetect || !petVisible) {
+      stopAudioMonitor(); // 用户已关掉检测 / 窗口已隐藏：停在 off，不发起重连
+      return;
+    }
+    stopAudioMonitor(true);
+    scheduleAudioRestart(reason);
+  }
+
+  function attachAudioWatchdogs(ctx, track) {
+    ctx.onstatechange = () => {
+      if (ctx !== audioMonitor.ctx) return; // 我们自己 close 掉的旧上下文
+      if (ctx.state === 'closed' || ctx.state === 'interrupted') {
+        onAudioBroken('音频设备已中断（' + ctx.state + '）');
+      }
+    };
+    if (track) {
+      track.onended = () => {
+        if (track !== audioMonitor.track) return; // 我们自己 stop() 的音轨
+        onAudioBroken('系统音频输出已被断开');
+      };
+    }
+  }
+
   async function openAudioStream() {
     // 首选：系统音频输出回环（setDisplayMediaRequestHandler 已在主进程授权 loopback）
     try {
@@ -751,7 +819,12 @@
         video: true,
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       });
-      if (!stream.getAudioTracks().length) throw new Error('no audio track');
+      if (!stream.getAudioTracks().length) {
+        // 没有音轨也必须把视频轨关掉：否则这条屏幕捕获流会一直悬空，
+        // 而失败重试（点击宠物 / 自动重连）会一次次累积新的捕获流，直到撞上浏览器上限。
+        stream.getTracks().forEach((t) => { try { t.stop(); } catch (err) { /* ignore */ } });
+        throw new Error('no audio track');
+      }
       // 只保留音轨，避免持续录屏开销
       for (const track of stream.getVideoTracks()) {
         track.stop();
@@ -807,6 +880,7 @@
       audioMonitor.ctx = ctx;
       audioMonitor.sourceNode = src;
       audioMonitor.analyser = analyser;
+      audioMonitor.track = stream.getAudioTracks()[0] || null;
       audioMonitor.timeBuf = new Uint8Array(analyser.fftSize);
       audioMonitor.freqBuf = new Uint8Array(analyser.frequencyBinCount);
       audioMonitor.classifier = window.AudioClassify.create({ sensitivity: config.audioSensitivity });
@@ -814,6 +888,9 @@
       audioMonitor.running = true;
       audioMonitor.mode = mode;
       audioMonitor.lastError = mode === 'mic' ? '系统音频回环不可用，已回退麦克风' : '';
+      // 设备失效看门狗：上下文被关闭/中断、音轨被系统结束时自动退避重连
+      attachAudioWatchdogs(ctx, audioMonitor.track);
+      resetAudioRetry(); // 连上了，退避预算清零
 
       reportAudioState();
       showSign(mode === 'loopback' ? '🎧' : '🎤', 1800);
@@ -822,24 +899,38 @@
       try { if (stream) stream.getTracks().forEach((t) => t.stop()); } catch (err) { /* ignore */ }
       try { if (ctx) ctx.close(); } catch (err) { /* ignore */ }
       if (epoch === audioMonitor.epoch) {
+        const reason = '无法读取系统音频（' + (e && e.name ? e.name : '未知错误') + '）';
         audioMonitor.mode = 'error';
-        audioMonitor.lastError = '无法读取系统音频（' + (e && e.name ? e.name : '未知错误') + '）';
+        audioMonitor.lastError = reason;
         reportAudioState();
+        // 这是“设备失效后的自动重连”再次失败：按退避继续试，直到上限；
+        // 首次启动失败不自动重连，仍由用户点击宠物触发（符合 getDisplayMedia 的手势语义）。
+        if (audioRetryCount > 0) scheduleAudioRestart(reason);
       }
     } finally {
       if (epoch === audioMonitor.epoch) audioMonitor.pending = false;
     }
   }
 
-  function stopAudioMonitor() {
+  // keepStatus=true：设备失效后的内部清理，不把状态刷成“未开启”（由重连流程接管上报）
+  function stopAudioMonitor(keepStatus) {
     audioMonitor.epoch += 1;
     audioMonitor.pending = false;
     if (audioMonitor.timer) { clearInterval(audioMonitor.timer); audioMonitor.timer = null; }
+    // 先摘掉引用再释放设备：否则我们自己 stop()/close() 触发的 ended/statechange
+    // 会被看门狗当成“设备故障”，引发多余的重复重连。
+    const track = audioMonitor.track;
+    const ctx = audioMonitor.ctx;
+    audioMonitor.track = null;
+    audioMonitor.ctx = null;
     try {
       if (audioMonitor.sourceNode) audioMonitor.sourceNode.disconnect();
     } catch (e) { /* ignore */ }
     try {
-      if (audioMonitor.ctx) audioMonitor.ctx.close();
+      if (ctx) { ctx.onstatechange = null; ctx.close(); }
+    } catch (e) { /* ignore */ }
+    try {
+      if (track) track.onended = null;
     } catch (e) { /* ignore */ }
     try {
       if (audioMonitor.stream) audioMonitor.stream.getTracks().forEach((t) => t.stop());
@@ -847,20 +938,28 @@
     audioMonitor.running = false;
     audioMonitor.analyser = null;
     audioMonitor.sourceNode = null;
-    audioMonitor.ctx = null;
     audioMonitor.stream = null;
     audioMonitor.timeBuf = null;
     audioMonitor.freqBuf = null;
     audioMonitor.classifier = null;
-    audioMonitor.mode = 'off';
     audioMusicPlaying = false;
     syncMusicMode();
-    reportAudioState();
+    if (!keepStatus) {
+      audioMonitor.mode = 'off';
+      reportAudioState();
+    }
   }
 
   function analyzeAudioFrame() {
     const m = audioMonitor;
     if (!m.analyser || !m.classifier) return;
+    // 兜底：Chromium 有时只在控制台报 "AudioContext encountered an error from the audio
+    // device or the WebAudio renderer"，并不触发 statechange。这里每帧读一次 state，
+    // 非 running 就按设备失效处理（读 state 的开销可以忽略）。
+    if (m.ctx && m.ctx.state !== 'running') {
+      onAudioBroken('音频设备已中断（' + m.ctx.state + '）');
+      return;
+    }
     try {
       m.analyser.getByteTimeDomainData(m.timeBuf);
       let sum = 0;
@@ -1221,6 +1320,10 @@
   }
 
   // ---------- 语音识别 ----------
+  // 识别的实例要留在外面：否则用户想“取消”时只改了 UI 标志，
+  // 浏览器仍在收音，随后拿一句已被放弃的语音去回答。
+  let recognizer = null;
+
   function createRecognizer() {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) return null;
@@ -1244,17 +1347,20 @@
       return;
     }
     listening = true;
+    recognizer = rec;
     document.body.classList.add('listening');
     btnMic.classList.add('active');
     showBubble('我在听你说～');
     burstEmojis(['🎤', '👂'], 3);
 
     rec.onresult = (ev) => {
+      if (rec !== recognizer) return; // 已被取消的旧实例，迟到的结果直接丢弃
       const text = Array.from(ev.results).map((r) => r[0].transcript).join('');
       stopListening();
       handleUserInput(text);
     };
     rec.onerror = (ev) => {
+      if (rec !== recognizer) return;
       stopListening();
       if (ev.error === 'not-allowed') {
         showBubble('麦克风权限被拒绝了，我们先打字聊吧～');
@@ -1267,6 +1373,8 @@
       }
     };
     rec.onend = () => {
+      if (rec !== recognizer) return;
+      recognizer = null;
       document.body.classList.remove('listening');
       btnMic.classList.remove('active');
       listening = false;
@@ -1275,6 +1383,15 @@
   }
 
   function stopListening() {
+    const rec = recognizer;
+    recognizer = null;
+    if (rec) {
+      // 真的停掉：解绑回调并 abort，避免取消后还冒出一条迟到的识别结果
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+      try { rec.abort(); } catch (e) { /* 已结束/未启动 */ }
+    }
     listening = false;
     document.body.classList.remove('listening');
     btnMic.classList.remove('active');
@@ -1425,7 +1542,6 @@
     if (drag.moved) {
       window.deskPet.moveWindowFast(drag.wx + dx, drag.wy + dy);
       petEl.style.cursor = 'grabbing';
-      drag.raf = 0;
     }
   }
 
@@ -1450,7 +1566,12 @@
     // 否则拖拽状态会卡住，后续任何鼠标移动都会继续拖动窗口。
     if (e.buttons === 0) { endDrag(e); return; }
     if (!drag.raf) {
-      drag.raf = requestAnimationFrame(() => dragFrame(e));
+      // raf 必须在回调开头归零：否则第一次位移没超过阈值（走不到 moved 分支）时，
+      // drag.raf 会一直保留已执行完的 rAF id，后续 mousemove 再也排不上帧，拖拽整个失效。
+      drag.raf = requestAnimationFrame(() => {
+        drag.raf = 0;
+        dragFrame(e);
+      });
     }
   });
   window.addEventListener('mouseup', endDrag);
@@ -1571,7 +1692,15 @@
 
   let lastWaterAt = Date.now();
   let lastEyeAt = Date.now();
-  let nightReminded = false;
+  let nightRemindKey = ''; // 已提醒过的那一夜；跨天自动失效
+
+  // 一“夜”跨零点：23:30~次日 04:00 归到同一个键，
+  // 否则凌晨提醒过之后，当晚 23:30 会再提醒一次。
+  function nightKey() {
+    const d = new Date();
+    if (d.getHours() < 12) d.setDate(d.getDate() - 1);
+    return todayKey(d);
+  }
 
   function doRemind(lineKey, state, duration) {
     lastInteractAt = Date.now();
@@ -1658,13 +1787,14 @@
       }
     }
 
-    // 深夜提醒（23:30 后一次）
-    if (!nightReminded) {
-      const h = new Date().getHours();
-      const m = new Date().getMinutes();
-      if ((h === 23 && m >= 30) || h >= 0 && h < 4) {
+    // 深夜提醒（每夜 23:30 后一次，天亮后自动重置，不再“只在第一次运行时有效”）
+    if (nightRemindKey !== nightKey()) {
+      const nowDate = new Date();
+      const h = nowDate.getHours();
+      const m = nowDate.getMinutes();
+      if ((h === 23 && m >= 30) || (h >= 0 && h < 4)) {
         if (cat === 'work' || cat === 'game' || cat === 'fun') {
-          nightReminded = true;
+          nightRemindKey = nightKey();
           remindCd.night = now;
           doRemind('midnight', 'yawn', 2400);
         }
@@ -1681,7 +1811,10 @@
     }
     if (!booted) return; // 初始加载由 init 统一安排音频启动
     if (config.audioDetect) {
-      if (petVisible && !audioMonitor.running && !audioMonitor.pending) startAudioMonitor();
+      if (petVisible && !audioMonitor.running && !audioMonitor.pending) {
+        resetAudioRetry(); // 用户重新打开音频检测：重新给一轮重连预算
+        startAudioMonitor();
+      }
     } else if (audioMonitor.running || audioMonitor.pending) {
       stopAudioMonitor();
     }
@@ -1828,6 +1961,7 @@
         if (!visible) {
           if (audioMonitor.running || audioMonitor.pending) stopAudioMonitor();
         } else if (config.audioDetect && !audioMonitor.running && !audioMonitor.pending) {
+          resetAudioRetry(); // 窗口重新显示：重新给一轮重连预算
           startAudioMonitor();
         }
       });
@@ -1841,6 +1975,7 @@
       if (!config.audioDetect || audioMonitor.running || audioMonitor.pending) return;
       if (now - lastAudioRetry < 5000) return;
       lastAudioRetry = now;
+      resetAudioRetry(); // 用户手动重试：重新给一轮重连预算
       startAudioMonitor();
     });
 

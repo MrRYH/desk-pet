@@ -153,7 +153,20 @@
       : '当前应用：--';
     renderNet(payload.net);
     renderAudio(payload.audio);
-    $('statusPill').textContent = '● 监控中';
+    renderMonitor(payload.monitor);
+  }
+
+  // 守护进程状态：断了要如实显示，否则统计停更而面板还在说"监控中"
+  function renderMonitor(m) {
+    const pill = $('statusPill');
+    if (!pill) return;
+    const alive = !m || m.alive !== false; // 老版本 payload 没有该字段时按正常处理
+    pill.textContent = alive ? '● 监控中' : '● 监控已断开';
+    pill.classList.toggle('bad', !alive);
+    pill.title = alive
+      ? ''
+      : '守护进程未运行：' + ((m && m.lastError) || '未知原因') +
+        (m && m.attempts ? '（已重试 ' + m.attempts + ' 次）' : '');
   }
 
   function fmtTitle(t) {
@@ -337,6 +350,7 @@
     await loadSettings();
     window.deskPet.onStatsUpdate(renderAll);
     if (window.deskPet.onAudioUpdate) window.deskPet.onAudioUpdate(renderAudio);
+    if (window.deskPet.onMonitorStatus) window.deskPet.onMonitorStatus(renderMonitor);
     $('btnSave').addEventListener('click', () => saveSettings(false));
     $('setAudioSens').addEventListener('input', () => {
       $('audioSensVal').textContent = $('setAudioSens').value;

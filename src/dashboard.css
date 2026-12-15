@@ -28,6 +28,11 @@ body {
   border-radius: 999px;
   border: 1px solid #b4ecc3;
 }
+.status-pill.bad {
+  background: #ffe3e6;
+  color: #c0392b;
+  border-color: #ffc2c9;
+}
 
 main { padding: 22px 26px 40px; max-width: 900px; margin: 0 auto; }
 .card {

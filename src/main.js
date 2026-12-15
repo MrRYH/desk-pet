@@ -25,6 +25,9 @@ let petWin = null;
 let dashWin = null;
 let tray = null;
 let monitorProc = null;
+let monitorRestartTimer = null;
+// 守护进程状态：面板据此显示“监控中/已断开”，避免进程挂了还一直显示"● 监控中"
+let monitorState = { alive: false, attempts: 0, lastError: '', lastTickAt: 0 };
 let quitting = false;
 // 鼠标穿透状态与光标轮询（Windows 上 forward 无效，需主动轮询）
 let mouseIgnored = true;
@@ -44,12 +47,12 @@ let stats = {
 
 // 网络状态
 let net = {
-  last: null, // { t, rx, tx }
+  last: null, // { sampleAt, rx, tx }：上一次“真实采样”的时刻与累计值
   rxSpeed: 0, // 字节/秒
   txSpeed: 0,
   totalRx: 0,
   totalTx: 0,
-  history: [], // 最近 60 个采样点，用于折线图
+  history: [], // 最近 120 个采样点，用于折线图
 };
 
 // ---------- 机器体征（宠物"共生"表现的数据源） ----------
@@ -317,30 +320,71 @@ function onIMTitles(list) {
 }
 
 // ---------- 系统监控：解析守护进程输出 ----------
+// 守护进程状态变化时推给面板（只在变化时发，避免每 5 秒刷一次）
+function setMonitorState(patch) {
+  let changed = false;
+  for (const k of Object.keys(patch)) {
+    if (k === 'lastTickAt') continue; // 时间戳每次都变，不参与“是否需要广播”的判断
+    if (monitorState[k] !== patch[k]) changed = true;
+  }
+  Object.assign(monitorState, patch);
+  if (changed) broadcast('monitor:status', { ...monitorState });
+}
+
+function scheduleMonitorRestart(reason) {
+  if (quitting || monitorRestartTimer) return;
+  monitorState.attempts += 1;
+  // 3s / 6s / 12s / 24s / 30s 封顶：杀软拦截、脚本被删这类持续失败不刷屏也不放弃
+  const delay = Math.min(30000, 3000 * Math.pow(2, Math.min(monitorState.attempts - 1, 4)));
+  setMonitorState({ alive: false, lastError: reason });
+  console.error(`[monitor] ${reason}，${delay}ms 后重启（第 ${monitorState.attempts} 次）`);
+  monitorRestartTimer = setTimeout(() => {
+    monitorRestartTimer = null;
+    if (!quitting) startMonitor();
+  }, delay);
+}
+
 function startMonitor() {
   const script = path.join(__dirname, '..', 'scripts', 'monitor-daemon.ps1');
-  monitorProc = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], {
-    cwd: path.dirname(script),
-    windowsHide: true,
-  });
+  try {
+    monitorProc = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], {
+      cwd: path.dirname(script),
+      windowsHide: true,
+    });
 
-  const rl = readline.createInterface({ input: monitorProc.stdout });
-  rl.on('line', (line) => {
-    try {
-      const data = JSON.parse(line.trim());
-      onMonitorTick(data);
-    } catch (e) { /* skip non-json lines */ }
-  });
+    const rl = readline.createInterface({ input: monitorProc.stdout });
+    rl.on('line', (line) => {
+      try {
+        const data = JSON.parse(line.trim());
+        // 收到一帧合法数据说明守护进程活着；重试计数归零
+        setMonitorState({ alive: true, attempts: 0, lastError: '', lastTickAt: Date.now() });
+        onMonitorTick(data);
+      } catch (e) { /* skip non-json lines */ }
+    });
 
-  monitorProc.on('error', (err) => {
-    console.error('monitor spawn error:', err.message);
-  });
-  monitorProc.on('exit', (code) => {
-    if (!quitting) {
-      // 自动重启守护
-      setTimeout(startMonitor, 3000);
-    }
-  });
+    // 注意：spawn 失败（如 powershell.exe 被拦截/不在 PATH）只会触发 error + close，
+    // 不会触发 exit —— 之前只监听 exit，导致守护进程挂了以后再也不会重启，
+    // 而面板一直显示“监控中”。
+    monitorProc.on('error', (err) => {
+      setMonitorState({ alive: false, lastError: '启动失败：' + err.message });
+      scheduleMonitorRestart('守护进程启动失败（' + err.message + '）');
+    });
+    monitorProc.on('exit', (code) => {
+      monitorProc = null;
+      if (quitting) return;
+      scheduleMonitorRestart('守护进程退出（code=' + code + '）');
+    });
+    monitorProc.on('close', () => {
+      // 与 exit 一并兜底：spawn 失败时只有 close
+      if (monitorProc === null) return;
+      monitorProc = null;
+      if (quitting) return;
+      scheduleMonitorRestart('守护进程已关闭');
+    });
+  } catch (e) {
+    monitorProc = null;
+    scheduleMonitorRestart('无法启动守护进程（' + e.message + '）');
+  }
 }
 
 // 每个 tick（约 5 秒）累计使用时间与网络
@@ -380,24 +424,28 @@ function onMonitorTick(data) {
   onIMTitles(data.ims);
 
   // ---- 网络 ----
-  if (net.last) {
-    const deltaT = (now - net.last.t) / 1000;
-    if (deltaT > 0 && deltaT < 60) {
-      const drx = Math.max(0, data.rx - net.last.rx);
-      const dtx = Math.max(0, data.tx - net.last.tx);
+  // 守护进程为省 CPU 每 6 轮（约 30 秒）才刷新一次网卡计数，所以速率的除数必须是
+  // “两次真实采样之间的间隔”，不能拿本轮 5 秒的 tick 当除数：
+  // 否则 5/6 的轮次 delta 为 0（面板一直显示 0 B/s），刷新那一轮又按 5 秒去除（放大约 6 倍）。
+  const netAt = Number(data.net_t) > 0 ? Number(data.net_t) * 1000 : now;
+  if (net.last && netAt > net.last.sampleAt) {
+    const deltaT = (netAt - net.last.sampleAt) / 1000;
+    if (deltaT > 0 && deltaT < 300) {
+      const drx = Math.max(0, (data.rx || 0) - net.last.rx);
+      const dtx = Math.max(0, (data.tx || 0) - net.last.tx);
       net.rxSpeed = drx / deltaT;
       net.txSpeed = dtx / deltaT;
       net.totalRx += drx;
       net.totalTx += dtx;
+      net.history.push({
+        t: netAt,
+        rx: Math.round(net.rxSpeed),
+        tx: Math.round(net.txSpeed),
+      });
+      if (net.history.length > 120) net.history.shift();
     }
   }
-  net.last = { t: now, rx: data.rx, tx: data.tx };
-  net.history.push({
-    t: now,
-    rx: Math.round(net.rxSpeed),
-    tx: Math.round(net.txSpeed),
-  });
-  if (net.history.length > 120) net.history.shift();
+  net.last = { sampleAt: netAt, rx: data.rx || 0, tx: data.tx || 0 };
 
   // 每日重置
   if (stats.today !== todayStr()) {
@@ -419,6 +467,7 @@ function onMonitorTick(data) {
     },
     music: { playing: musicState.playing, app: musicState.app, title: musicState.title },
     audio: audioState,
+    monitor: { ...monitorState },
     vitals: sampleVitals(),
     uptimeSec: Math.round((now - stats.startedAt) / 1000),
   };
@@ -693,6 +742,7 @@ function registerIPC() {
     },
     music: { playing: musicState.playing, app: musicState.app, title: musicState.title },
     audio: audioState,
+    monitor: { ...monitorState },
     uptimeSec: Math.round((Date.now() - stats.startedAt) / 1000),
   }));
 
@@ -905,6 +955,7 @@ app.on('window-all-closed', (e) => {
 app.on('before-quit', () => {
   quitting = true;
   persistStats();
+  if (monitorRestartTimer) { clearTimeout(monitorRestartTimer); monitorRestartTimer = null; }
   if (monitorProc) {
     try { monitorProc.kill(); } catch (e) { /* ignore */ }
   }

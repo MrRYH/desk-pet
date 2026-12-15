@@ -33,6 +33,13 @@ contextBridge.exposeInMainWorld('deskPet', {
   },
   reportAudioState: (state) => ipcRenderer.send('audio:state', state),
 
+  // 系统监控守护进程状态（运行中 / 已断开 + 重试次数）
+  onMonitorStatus: (cb) => {
+    const listener = (_e, state) => cb(state);
+    ipcRenderer.on('monitor:status', listener);
+    return () => ipcRenderer.removeListener('monitor:status', listener);
+  },
+
   // 消息提醒（QQ/微信窗口标题监听）
   onNotifyMessage: (cb) => {
     const listener = (_e, payload) => cb(payload);

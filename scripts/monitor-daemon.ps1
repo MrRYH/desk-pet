@@ -25,9 +25,12 @@ $imNames = @("QQ", "TIM", "WeChat", "Weixin", "DingTalk", "Feishu", "Lark")
 
 # 优化：网络累计字节变化很慢，没必要每 5 秒查一次 CIM（Get-NetAdapterStatistics 较重），
 # 改为每 6 轮（约 30 秒）刷新一次，其余轮次复用缓存值。
+# net_t 记录“这次计数是什么时候采的”：主进程必须用它算速率，
+# 不能拿 5 秒的 tick 间隔当除数（否则 5/6 的轮次 delta 为 0，刷新那轮又放大约 6 倍）。
 $netTick = 0
 $rx = [long]0
 $tx = [long]0
+$netAt = [long]0
 $sb = New-Object System.Text.StringBuilder 512
 
 while ($true) {
@@ -49,13 +52,27 @@ while ($true) {
     }
   }
 
-  # 网络累计字节（所有 up 网卡求和），30 秒刷新一次
+  # 网络累计字节（物理网卡且已连接），30 秒刷新一次。
+  # 注意：Get-NetAdapterStatistics 没有 State 属性（原来的 $_.State -eq 2 恒为假），
+  # 过滤会退化成“所有适配器求和”，把 vEthernet / WSL / VPN 的流量重复计一遍，
+  # 所以改成拿 Get-NetAdapter 的 HardwareInterface + Status 先求出物理网卡集合，
+  # 再按 InterfaceAlias 对齐求和。
   if ($netTick -le 0) {
     $netTick = 6
-    $adapters = Get-NetAdapterStatistics -ErrorAction SilentlyContinue | Where-Object { $_.State -eq 2 -or $_.ReceivedBytes -gt 0 -or $_.SentBytes -gt 0 }
-    if ($adapters) {
+    $phys = @{}
+    Get-NetAdapter -ErrorAction SilentlyContinue |
+      Where-Object { $_.HardwareInterface -and $_.Status -eq 'Up' } |
+      ForEach-Object { $phys[[string]$_.Name] = $true }
+    $adapters = @(Get-NetAdapterStatistics -ErrorAction SilentlyContinue)
+    if ($phys.Count -gt 0) {
+      $adapters = @($adapters | Where-Object {
+        $phys.ContainsKey([string]$_.InterfaceAlias) -or $phys.ContainsKey([string]$_.Name)
+      })
+    }
+    if ($adapters.Count -gt 0) {
       $rx = [long](($adapters | Measure-Object ReceivedBytes -Sum).Sum)
       $tx = [long](($adapters | Measure-Object SentBytes -Sum).Sum)
+      $netAt = [DateTimeOffset]::Now.ToUnixTimeSeconds()
     }
   }
   $netTick--
@@ -77,6 +94,7 @@ while ($true) {
     fg_title= $title
     rx      = $rx
     tx      = $tx
+    net_t   = $netAt
     ims     = @($ims)
   }
   $obj | ConvertTo-Json -Compress -Depth 4
