@@ -393,7 +393,31 @@
       setBar('vMood', 'vMoodTxt', s.mood);
       const line = $('petMoodLine');
       if (line) line.textContent = describeInner(s);
+
+      // 它记得的事：认识多少天、被摸过多少次、被喂过多少顿
+      const setNum = (elId, val) => {
+        const el = $(elId);
+        if (el) el.textContent = Math.max(0, Math.round(Number(val) || 0));
+      };
+      setNum('memDays', s.days);
+      setNum('memTouch', s.touchCount);
+      setNum('memFeed', s.feedCount);
+      const memLine = $('memLine');
+      if (memLine) memLine.textContent = describeMemory(s);
     } catch (e) { /* ignore */ }
+  }
+
+  // 把相处天数翻译成一句人话
+  function describeMemory(s) {
+    const d = Number(s.days) || 0;
+    const touch = Number(s.touchCount) || 0;
+    if (d >= 365) return '一整年了。它把这一年的每一天都数了下来。';
+    if (d >= 100) return '一百多天了，它已经想不起没有你的日子。';
+    if (d >= 30) return '一个多月了，它开始把你当成习惯。';
+    if (d >= 7) return '一周多了，它记得你每天大概什么时候来。';
+    if (d >= 2) return '刚开始相处，它正在悄悄记你的习惯。';
+    if (touch > 0) return '今天才认识。它正努力记住你的样子。';
+    return '今天才认识。它还在等你第一次摸摸它。';
   }
 
   init();

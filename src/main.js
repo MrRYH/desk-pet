@@ -165,7 +165,7 @@ function ensureDir(dir) {
 function loadStats() {
   try {
     if (fs.existsSync(statsFile)) {
-      const raw = JSON.parse(fs.readFileSync(statsFile, 'utf8'));
+      const raw = readJsonLoose(statsFile);
       if (raw.today === todayStr()) {
         stats = { ...stats, ...raw };
         return;
@@ -197,12 +197,22 @@ function persistStats() {
 // ---------- 宠物的内在状态（会自己演化的生命体征） ----------
 // 饱食 / 精力 / 心情随时间流逝，关掉电脑也在变（下次启动按时间差补偿）。
 // 只用来驱动它的行为和语气，不显示任何数字——情绪应该藏在行为里。
-const petStateDefaults = { satiety: 70, energy: 80, mood: 70, updatedAt: 0 };
+const petStateDefaults = {
+  satiety: 70, energy: 80, mood: 70, updatedAt: 0, lastSeenAt: 0,
+  metAt: 0, days: 0, lastDayKey: '', touchCount: 0, feedCount: 0, milestones: [],
+};
+
+// 记事本、PowerShell 5 这类工具存 UTF-8 会带 BOM，JSON.parse 直接抛错，
+// 静默兜底成默认值就等于把它的记忆清零了，所以读之前先剥掉 BOM。
+function readJsonLoose(file) {
+  const text = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+  return JSON.parse(text);
+}
 
 function loadPetState() {
   try {
     if (fs.existsSync(petStateFile)) {
-      const raw = JSON.parse(fs.readFileSync(petStateFile, 'utf8'));
+      const raw = readJsonLoose(petStateFile);
       return { ...petStateDefaults, ...raw };
     }
   } catch (e) { /* ignore corrupted */ }
@@ -219,7 +229,7 @@ function persistPetState(state) {
 function loadConfig() {
   try {
     if (fs.existsSync(configFile)) {
-      const raw = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+      const raw = readJsonLoose(configFile);
       config = { ...config, ...raw, llm: { ...config.llm, ...(raw.llm || {}) } };
     }
   } catch (e) { /* ignore */ }

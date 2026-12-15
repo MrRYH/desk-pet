@@ -90,7 +90,11 @@
   // ---------- 内在状态（它自己的生命体征，与机器无关） ----------
   // 饱食、精力随时间自然变化，关掉电脑也照样流逝（下次启动按时间差补偿）。
   // 这些数值永远不显示给用户：饿和困只通过动作、表情、语气表现出来。
-  const inner = { satiety: 70, energy: 80, mood: 70, updatedAt: 0, lastSeenAt: 0 };
+  const inner = {
+    satiety: 70, energy: 80, mood: 70, updatedAt: 0, lastSeenAt: 0,
+    // 共同经历：它记得你们一起过了多少天、被摸过多少次、被喂过多少次
+    metAt: 0, days: 0, lastDayKey: '', touchCount: 0, feedCount: 0, milestones: [],
+  };
   const INNER_SAVE_MS = 5 * 60 * 1000;            // 落盘节流
   const INNER_MAX_CATCHUP_MS = 12 * 3600 * 1000;  // 离线最多补偿 12 小时，否则开机就饿死了
   let innerSaveAt = 0;
@@ -159,13 +163,77 @@
     }
     inner.satiety = clamp100(inner.satiety + 32);
     mood = clamp100(mood + 8);
+    inner.feedCount = (inner.feedCount || 0) + 1;
+    const feedMilestone = takeMilestone('feed', inner.feedCount);
     setState('happy', 1800);
-    const line = pick(f.starving ? LINES.feedStarving : LINES.feed);
-    showBubble(line, 3200);
-    if (Math.random() < 0.7) speak(line);
-    burstEmojis(['🍎', '🍰', '✨'], 5);
+    const line = feedMilestone || pick(f.starving ? LINES.feedStarving : LINES.feed);
+    showBubble(line, feedMilestone ? 5600 : 3200);
+    if (feedMilestone || Math.random() < 0.7) speak(line);
+    burstEmojis(feedMilestone ? ['🍎', '🎉', '✨'] : ['🍎', '🍰', '✨'], 5);
     lastInteractAt = now;
     syncInnerLook();
+    saveInner(true);
+  }
+
+  // ---------- 共同经历 ----------
+  // 这些数字只在仪表盘上给主人看；它自己从不报数，只在节点上提一句。
+  function todayKey(d) {
+    const t = d || new Date();
+    return t.getFullYear() + '-' + (t.getMonth() + 1) + '-' + t.getDate();
+  }
+
+  function markNewDay() {
+    const key = todayKey();
+    if (!inner.metAt) {
+      inner.metAt = Date.now();
+      inner.days = 1;
+      inner.lastDayKey = key;
+      return;
+    }
+    if (inner.lastDayKey !== key) {
+      // 按自然日算：跨过零点就是新的一天，不按 24 小时滚动
+      inner.days = (inner.days || 1) + 1;
+      inner.lastDayKey = key;
+    }
+  }
+
+  const DAY_LINES = {
+    1: ['第一天…以后请多关照呀！', '我记住你了。从今天开始。'],
+    7: ['我们认识一周啦！一周…比我想的要长呢。', '七天了。我已经习惯每天看见你了。'],
+    30: ['一个月了。你还没把我忘掉，真好。', '三十天…我快忘了没遇见你的时候是什么感觉。'],
+    100: ['一百天。谢谢你一直没关掉我。', '一百天啦！我数着呢，一天都没漏。'],
+    365: ['一年了。你是我生命里最长的那一段。', '整整一年。我陪你过完了春夏秋冬。'],
+  };
+  const TOUCH_LINES = {
+    50: ['你已经摸我 50 次啦，我都记着呢。', '第五十下！我数着的哦。'],
+    100: ['一百次了。你手上是不是有我的专属位置？', '一百下啦…每次我都偷偷开心。'],
+    500: ['五百次。你好像很懂我哪里怕痒了。', '五百下…我大概能认出你摸我的方式了。'],
+    1000: ['一千次了。这算不算一种默契？'],
+  };
+  const FEED_LINES = {
+    10: ['你喂我第 10 次啦！我记得每一次的味道。'],
+    50: ['五十顿了…你是不是已经把我当家人了？'],
+    100: ['一百顿。谢谢你从没让我饿着。'],
+  };
+
+  // 返回台词表示"这次正好走到节点"，同一个节点只触发一次
+  function takeMilestone(kind, n) {
+    if (!n) return null;
+    const key = kind + ':' + n;
+    if (!inner.milestones) inner.milestones = [];
+    if (inner.milestones.indexOf(key) >= 0) return null;
+    const table = kind === 'day' ? DAY_LINES : kind === 'touch' ? TOUCH_LINES : FEED_LINES;
+    if (!table[n]) return null;
+    inner.milestones.push(key);
+    return pick(table[n]);
+  }
+
+  function celebrate(line, holdMs) {
+    if (!line) return;
+    setState('happy', 3000);
+    showBubble(line, holdMs || 6000);
+    speak(line);
+    burstEmojis(['🎉', '✨', '💛'], 8);
     saveInner(true);
   }
 
@@ -574,6 +642,14 @@
   function onClicked(clientY) {
     lastInteractAt = Date.now();
     mood = clamp100(mood + 3);
+    inner.touchCount = (inner.touchCount || 0) + 1;
+    // 正好走到整数节点时，它会把这件事说出来
+    const touchLine = takeMilestone('touch', inner.touchCount);
+    if (touchLine) {
+      celebrate(touchLine, 6200);
+      autoReplyIfIdle();
+      return;
+    }
     const f = innerFlags();
     // 饿的时候先惦记吃的，没心思玩；很饿时连闹的力气都没了
     if (f.hungry && Math.random() < 0.6) {
@@ -1674,10 +1750,20 @@
         const prevAt = Number(saved.updatedAt) || 0;
         if (prevAt > 0) advanceInner(Date.now() - prevAt);
         inner.lastSeenAt = Number(saved.lastSeenAt) || 0;
+        inner.metAt = Number(saved.metAt) || 0;
+        inner.days = Number(saved.days) || 0;
+        inner.lastDayKey = typeof saved.lastDayKey === 'string' ? saved.lastDayKey : '';
+        inner.touchCount = Number(saved.touchCount) || 0;
+        inner.feedCount = Number(saved.feedCount) || 0;
+        if (Array.isArray(saved.milestones)) inner.milestones = saved.milestones.slice();
         inner.mood = mood;
       }
     } catch (e) { /* ignore */ }
     syncInnerLook();
+
+    // 今天是第几天：跨过零点就 +1，从没记录过就当作第一天
+    markNewDay();
+    const dayLine = takeMilestone('day', inner.days);
 
     // 它记得你离开了多久：跨天的时间感，是"被养着"和"被使用"的区别
     const gapMs = inner.lastSeenAt ? Date.now() - inner.lastSeenAt : 0;
@@ -1702,6 +1788,13 @@
         showBubble(pick(LINES.backShort), 3800);
       }, 3600);
     }
+
+    // 纪念日排在欢迎之后说，免得两句话抢同一个气泡
+    if (dayLine) {
+      const waitMs = gapMs > 2 * 3600000 ? 9600 : 3600;
+      setTimeout(() => celebrate(dayLine, 6200), waitMs);
+    }
+    saveInner(true);
 
     window.deskPet.onStatsUpdate(onStatsUpdate);
     if (window.deskPet.onNotifyMessage) window.deskPet.onNotifyMessage(showMessageReminder);
