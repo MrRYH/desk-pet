@@ -3,7 +3,7 @@
 //       网络监控、系统音频回环授权、QQ/微信消息监听、托盘、IPC 桥
 
 const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, screen, session, desktopCapturer, powerMonitor } = require('electron');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const readline = require('readline');
 const fs = require('fs');
 const path = require('path');
@@ -12,6 +12,9 @@ const https = require('https');
 const http = require('http');
 const classify = require('./shared/process-rules');
 const { isMusicApp } = require('./shared/process-rules');
+const platform = require('./shared/platform');
+
+const { isWin, isMac, isLinux } = platform;
 
 // ---------- 路径 ----------
 const dataDir = path.join(app.getPath('userData'), 'data');
@@ -28,6 +31,13 @@ let monitorProc = null;
 let monitorRestartTimer = null;
 // 守护进程状态：面板据此显示“监控中/已断开”，避免进程挂了还一直显示"● 监控中"
 let monitorState = { alive: false, attempts: 0, lastError: '', lastTickAt: 0 };
+
+// wpn-poll 子进程：读 wpndatabase.db，用 'node' 而不是 process.execPath
+// 因为 better-sqlite3 预编译二进制匹配的是本地 Node ABI (v24)，不是 Electron 内置 Node (v20)
+let wpnPollerProc = null;
+let wpnPollerRestartTimer = null;
+let wpnPollerAttempts = 0;
+
 let quitting = false;
 // 鼠标穿透状态与光标轮询（Windows 上 forward 无效，需主动轮询）
 let mouseIgnored = true;
@@ -118,12 +128,23 @@ let audioState = {
 // QQ / 微信 等 IM 窗口标题监听（用于消息提醒兜底）
 const IM_NAMES = new Set(['qq', 'tim', 'wechat', 'weixin', 'dingtalk', 'feishu', 'lark']);
 const IM_LABEL = {
-  qq: 'QQ', tim: 'TIM', wechat: '微信', weixin: '微信',
-  dingtalk: '钉钉', feishu: '飞书', lark: '飞书',
+  qq: 'QQ', tim: 'TIM', tencentqq: 'QQ',
+  wechat: '微信', weixin: '微信', tencentwechat: '微信',
+  dingtalk: '钉钉', alibabadingtalk: '钉钉',
+  feishu: '飞书', lark: '飞书', bytedancelark: '飞书',
+  telegram: 'Telegram', whatsapp: 'WhatsApp', discord: 'Discord', slack: 'Slack',
 };
 let imTitles = new Map();
 let imSeeded = false;
 let lastNotifyAt = new Map();
+// Toast 级去重：同一条 sender+content 在 60 秒内只报一次（守护进程 Handle 去重已覆盖 Toast 生命周期，
+// 但主进程再加一层保险，避免 Toast 关闭前被反复扫到）
+const seenToastMsgs = new Map(); // key = `${source}|${sender}|${content}`, value = timestamp
+
+// 最近收到的 IM toast 缓存：key=source 小写，value={sender, content, at}
+// 用途：当音频监听路径触发（QQ/微信响了但没弹 toast）时，
+// 可以从这里拿到最近的 sender + content，让气泡不只是显示兜底文本
+const recentImToast = new Map(); // 60 秒内有效
 
 // 配置
 let config = {
@@ -267,18 +288,29 @@ function imUnreadCount(title) {
   return n;
 }
 
-function notifyMessage(source, title, via) {
+function notifyMessage(source, title, via, extra) {
   const name = String(source || '').toLowerCase();
   const label = IM_LABEL[name] || '消息';
   const group = name === 'weixin' ? 'wechat' : name === 'tim' ? 'qq' : name;
   const now = Date.now();
-  if (now - (lastNotifyAt.get(group) || 0) < 2500) return;
+  // 兜底路径（窗口标题 / 音频）用 2.5 秒 group 级节流：防止三路同时报同一条消息
+  // Toast 路径自身已有 sender+content 去重，跳过 group 级节流以免误杀不同好友的连续 Toast
+  if (via !== 'toast' && now - (lastNotifyAt.get(group) || 0) < 2500) return;
   lastNotifyAt.set(group, now);
+
+  const ex = extra || {};
+  const titleLine = ex.sender
+    ? ex.content
+      ? `${ex.sender}：${ex.content}`
+      : ex.sender
+    : String(title || '');
   const payload = {
     source: IM_LABEL[name] ? name : 'im',
     group,
     label,
-    title: String(title || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+    title: String(titleLine || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+    sender: ex.sender ? String(ex.sender).slice(0, 40) : '',
+    content: ex.content ? String(ex.content).slice(0, 500) : '',
     via: via || 'window',
     at: now,
   };
@@ -319,6 +351,33 @@ function onIMTitles(list) {
   imSeeded = true;
 }
 
+// Toast 通知：守护进程扫 Windows Toast 窗口，通过 UIA 拿到好友名和消息正文
+// 这是比窗口标题兜底更准确的路径 —— 能直接拿到 sender 和 content
+function onIMToasts(list) {
+  const arr = Array.isArray(list) ? list : (list ? [list] : []);
+  const now = Date.now();
+  // 清理过期的 Toast 去重记录（60 秒前的）
+  for (const [k, t] of seenToastMsgs) {
+    if (now - t > 60000) seenToastMsgs.delete(k);
+  }
+  for (const item of arr) {
+    if (!item || !item.source) continue;
+    const src = String(item.source || '').toLowerCase();
+    const sender = String(item.sender || '').trim();
+    const content = String(item.content || '').trim();
+    // 去重：同一条 Toast（source + sender + content）在 60 秒内只报一次
+    const dupKey = `${src}|${sender}|${content}`;
+    if (seenToastMsgs.has(dupKey)) continue;
+    seenToastMsgs.set(dupKey, now);
+    // 如果 sender/content 都空，退化成窗口标题兜底的样子（不太可能发生，守护进程已过滤）
+    if (!sender && !content) {
+      notifyMessage(src, String(item.label || src), 'toast');
+    } else {
+      notifyMessage(src, '', 'toast', { sender, content });
+    }
+  }
+}
+
 // ---------- 系统监控：解析守护进程输出 ----------
 // 守护进程状态变化时推给面板（只在变化时发，避免每 5 秒刷一次）
 function setMonitorState(patch) {
@@ -345,6 +404,11 @@ function scheduleMonitorRestart(reason) {
 }
 
 function startMonitor() {
+  if (!platform.isWin) {
+    console.warn('[monitor] 当前平台暂不支持 PowerShell 守护进程，跳过启动');
+    setMonitorState({ alive: false, lastError: '当前平台暂不支持' });
+    return;
+  }
   const script = path.join(__dirname, '..', 'scripts', 'monitor-daemon.ps1');
   try {
     monitorProc = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], {
@@ -387,6 +451,79 @@ function startMonitor() {
   }
 }
 
+// ---------- wpn-poll.js：Toast SQLite 轮询 ----------
+// spawn 独立 node 进程跑 scripts/wpn-poll.js，读 wpndatabase.db 输出 JSON 行。
+// 必须用 'node' 而不是 process.execPath（electron.exe），因为 better-sqlite3
+// 的 prebuilt binary 匹配本地 Node ABI (v24)，不匹配 Electron 内置 Node (v20)。
+function scheduleWpnPollerRestart(reason) {
+  if (quitting || wpnPollerRestartTimer) return;
+  wpnPollerAttempts += 1;
+  const delay = Math.min(30000, 3000 * Math.pow(2, Math.min(wpnPollerAttempts - 1, 4)));
+  console.error(`[wpn-poller] ${reason}，${delay}ms 后重启（第 ${wpnPollerAttempts} 次）`);
+  wpnPollerRestartTimer = setTimeout(() => {
+    wpnPollerRestartTimer = null;
+    if (!quitting) spawnWpnPoller();
+  }, delay);
+}
+
+function spawnWpnPoller() {
+  if (!platform.isWin) {
+    console.warn('[wpn-poll] wpndatabase.db 是 Windows 专属，当前平台跳过 Toast 数据库轮询');
+    return;
+  }
+  const script = path.join(__dirname, '..', 'scripts', 'wpn-poll.js');
+  if (!fs.existsSync(script)) {
+    scheduleWpnPollerRestart('wpn-poll.js 不存在');
+    return;
+  }
+  try {
+    wpnPollerProc = spawn('node', [script], {
+      cwd: path.join(__dirname, '..', 'scripts'),
+      windowsHide: true,
+    });
+
+    const rl = readline.createInterface({ input: wpnPollerProc.stdout });
+    rl.on('line', (line) => {
+      if (!line || !line.trim()) return;
+      try {
+        const data = JSON.parse(line.trim());
+        wpnPollerAttempts = 0; // 收到有效行说明活了，重置退避
+        if (!data.isIm) return;
+        const src = String(data.primaryId || data.appName || '').toLowerCase();
+        if (!src) return;
+        // 缓存最近的 sender + content，供音频监听路径兜底
+        const sender = data.sender || '';
+        const content = data.content || '';
+        if (sender || content) {
+          recentImToast.set(src, { sender, content, at: Date.now() });
+        }
+        notifyMessage(src, '', 'toast', { sender, content });
+      } catch (e) { /* skip non-json */ }
+    });
+
+    wpnPollerProc.stderr.on('data', () => { /* 静默 wpn-poll 的 log 输出 */ });
+
+    wpnPollerProc.on('error', (err) => {
+      wpnPollerProc = null;
+      scheduleWpnPollerRestart('spawn 失败（' + err.message + '）');
+    });
+    wpnPollerProc.on('exit', (code) => {
+      wpnPollerProc = null;
+      if (quitting) return;
+      scheduleWpnPollerRestart('退出（code=' + code + '）');
+    });
+    wpnPollerProc.on('close', () => {
+      if (wpnPollerProc === null) return;
+      wpnPollerProc = null;
+      if (quitting) return;
+      scheduleWpnPollerRestart('已关闭');
+    });
+  } catch (e) {
+    wpnPollerProc = null;
+    scheduleWpnPollerRestart('启动异常（' + e.message + '）');
+  }
+}
+
 // 每个 tick（约 5 秒）累计使用时间与网络
 function onMonitorTick(data) {
   const now = data.t * 1000;
@@ -422,6 +559,8 @@ function onMonitorTick(data) {
 
   // ---- QQ / 微信 等 IM 窗口标题（消息提醒兜底） ----
   onIMTitles(data.ims);
+  // ---- Toast 通知（能拿到好友名 + 消息内容）----
+  onIMToasts(data.im_toasts);
 
   // ---- 网络 ----
   // 守护进程为省 CPU 每 6 轮（约 30 秒）才刷新一次网卡计数，所以速率的除数必须是
@@ -542,12 +681,7 @@ function createPetWindow() {
     height: 360,
     x,
     y,
-    transparent: true,
-    frame: false,
-    resizable: false,
-    alwaysOnTop: config.alwaysOnTop,
-    skipTaskbar: true,
-    hasShadow: false,
+    ...platform.getPetWindowOptions(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -558,8 +692,12 @@ function createPetWindow() {
 
   // 关键：默认整窗鼠标穿透，由渲染进程按“真实轮廓”动态打开/关闭，
   // 这样透明区域和宠物轮廓外的矩形都不会挡住下面窗口的点击。
+  // macOS: 隐藏 Dock 图标（skipTaskbar 在 macOS 上不隐藏 Dock）
+  if (platform.isMac) { try { app.dock?.hide(); } catch (e) {} }
+
   petWin.setIgnoreMouseEvents(true, { forward: true });
-  petWin.setAlwaysOnTop(config.alwaysOnTop, config.alwaysOnTop ? config.topLevel : 'normal');
+  const topLevel = platform.getAlwaysOnTopLevel(config.topLevel);
+  petWin.setAlwaysOnTop(config.alwaysOnTop, config.alwaysOnTop ? topLevel : 'normal');
   petWin.loadFile(path.join(__dirname, 'pet.html'));
 
   // 渲染进程的 warning / error 落到 logs/render.log，便于排查交互问题
@@ -824,6 +962,49 @@ function registerIPC() {
     } catch (e) { return null; }
   });
 
+  // 渲染进程（音频监听路径）查询最近 IM toast 的 sender + content
+  // 场景：QQ/微信响了提示音（音频监听抓到），但没弹 Windows Toast → wpn-poll 没数据
+  // 此时让渲染层查一下缓存里有没有最近 60 秒内的同 source toast
+  ipcMain.handle('im-toast:latest', (e, source) => {
+    const now = Date.now();
+    const s = String(source || '').toLowerCase();
+    // 先清理过期缓存
+    for (const [k, v] of recentImToast) {
+      if (now - v.at > 60000) recentImToast.delete(k);
+    }
+    // 精确匹配 source
+    if (s && recentImToast.has(s)) {
+      const v = recentImToast.get(s);
+      if (now - v.at <= 60000) return { sender: v.sender, content: v.content, ageMs: now - v.at };
+    }
+    // 兜底：返回最近一条（不限 source），60 秒内有效
+    let best = null;
+    let bestAge = Infinity;
+    for (const [k, v] of recentImToast) {
+      const age = now - v.at;
+      if (age <= 60000 && age < bestAge) { best = { source: k, sender: v.sender, content: v.content, ageMs: age }; bestAge = age; }
+    }
+    return best;
+  });
+  // 同步版本（sendSync）— 渲染进程音频监听路径用，避免 async/await 崩溃
+  ipcMain.on('im-toast:latest-sync', (e, source) => {
+    const now = Date.now();
+    const s = String(source || '').toLowerCase();
+    for (const [k, v] of recentImToast) {
+      if (now - v.at > 60000) recentImToast.delete(k);
+    }
+    if (s && recentImToast.has(s)) {
+      const v = recentImToast.get(s);
+      if (now - v.at <= 60000) { e.returnValue = { sender: v.sender, content: v.content, ageMs: now - v.at }; return; }
+    }
+    let best = null, bestAge = Infinity;
+    for (const [k, v] of recentImToast) {
+      const age = now - v.at;
+      if (age <= 60000 && age < bestAge) { best = { source: k, sender: v.sender, content: v.content, ageMs: age }; bestAge = age; }
+    }
+    e.returnValue = best;
+  });
+
   // 按真实轮廓切换鼠标穿透（渲染进程命中测试后调用）
   ipcMain.on('window:ignore-mouse', (e, ignore) => {
     if (petWin && !petWin.isDestroyed()) {
@@ -890,7 +1071,10 @@ function registerIPC() {
   // 手动模拟一条 IM 消息（调试用）
   ipcMain.on('pet:fake-message', (e, payload) => {
     const p = payload || {};
-    notifyMessage(p.source || 'qq', p.title || '', 'manual');
+    notifyMessage(p.source || 'qq', p.title || '', p.via || 'manual', {
+      sender: p.sender || '',
+      content: p.content || '',
+    });
   });
 
   ipcMain.on('dashboard:open', () => createDashboardWindow());
@@ -901,6 +1085,9 @@ function registerIPC() {
 // ---------- 应用生命周期 ----------
 // Windows 下设置 AppUserModelId 可确保任务栏/托盘图标正确归类与显示
 app.setAppUserModelId('com.deskpet.app');
+// Windows 11 console 会话下需要这两个开关防止 STATUS_BREAKPOINT (0x80000003) 崩溃
+app.commandLine.appendSwitch('no-sandbox');
+app.commandLine.appendSwitch('disable-gpu');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // Chromium 隐藏开关：让桌面捕获支持系统音频回环（macOS / Linux 需要，Windows 同时受益）
 app.commandLine.appendSwitch('enable-features', 'MacLoopbackAudioForScreenShare,PulseaudioLoopbackForScreenShare');
@@ -941,6 +1128,7 @@ app.whenReady().then(() => {
   createPetWindow();
   createTray();
   startMonitor();
+  spawnWpnPoller();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createPetWindow();
@@ -958,5 +1146,9 @@ app.on('before-quit', () => {
   if (monitorRestartTimer) { clearTimeout(monitorRestartTimer); monitorRestartTimer = null; }
   if (monitorProc) {
     try { monitorProc.kill(); } catch (e) { /* ignore */ }
+  }
+  if (wpnPollerRestartTimer) { clearTimeout(wpnPollerRestartTimer); wpnPollerRestartTimer = null; }
+  if (wpnPollerProc) {
+    try { wpnPollerProc.kill(); } catch (e) { /* ignore */ }
   }
 });
