@@ -5,13 +5,33 @@ data/
 logs/
 *.log
 .DS_Store
-scripts/_probe_windows.ps1
-# 临时打包调试脚本（本地一次性使用，不入库）
-scripts/_build_clean_wcs.ps1
-scripts/_build_with_mirror.js
-scripts/_wcs_server.js
-scripts/_wcs_srv_diag.*
-_t*.log
-_t*.png
 desktop.ini
 Thumbs.db
+
+# Trae IDE
+.trae/
+
+# 编译产物（C#）
+scripts/*.exe
+scripts/*.dll
+scripts/*.pdb
+
+# 临时脚本（调试/探针/补丁）
+scripts/_*.ps1
+scripts/_*.js
+scripts/_probe_out.txt
+scripts/_wcs_srv_diag.*
+
+# 一次性测试工具
+scripts/FireToast.cs
+scripts/RequestAccess.cs
+scripts/ToastListener.cs
+scripts/WpnDbReader.cs
+scripts/fire_test_toast.ps1
+scripts/qmax.js
+scripts/read_toasts.js
+scripts/read_wpndb.js
+scripts/test_parse.js
+
+# build artifacts
+*.tmp
