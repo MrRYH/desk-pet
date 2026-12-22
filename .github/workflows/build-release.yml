@@ -43,7 +43,7 @@ jobs:
           node-version: 22
 
       - name: Install dependencies
-        run: npm ci
+        run: npm install --no-audit --no-fund
 
       # macOS / Linux 需要重建 better-sqlite3（跨平台 native binary）
       - name: Rebuild better-sqlite3 (non-Windows)
