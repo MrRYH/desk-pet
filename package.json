@@ -27,6 +27,8 @@
   "build": {
     "appId": "com.deskpet.app",
     "productName": "DeskPet",
+    "npmRebuild": false,
+    "nodeGypRebuild": false,
     "directories": {
       "output": "dist"
     },
