@@ -1115,11 +1115,18 @@
 
   // ---------- 消息提醒 ----------
   const SOURCE_META = {
-    qq: { label: 'QQ', avatar: '🐧', cls: 'source-qq', lines: 'msgQQ' },
-    tim: { label: 'TIM', avatar: '🐧', cls: 'source-qq', lines: 'msgQQ' },
-    wechat: { label: '微信', avatar: '💬', cls: 'source-wechat', lines: 'msgWechat' },
-    weixin: { label: '微信', avatar: '💬', cls: 'source-wechat', lines: 'msgWechat' },
-    im: { label: '消息提醒', avatar: '🔔', cls: 'source-im', lines: 'msgGeneric' },
+    qq:       { label: 'QQ',       avatar: '🐧', cls: 'source-qq',       lines: 'msgQQ' },
+    tim:      { label: 'TIM',      avatar: '🐧', cls: 'source-qq',       lines: 'msgQQ' },
+    wechat:   { label: '微信',     avatar: '💬', cls: 'source-wechat',   lines: 'msgWechat' },
+    weixin:   { label: '微信',     avatar: '💬', cls: 'source-wechat',   lines: 'msgWechat' },
+    dingtalk: { label: '钉钉',     avatar: '📱', cls: 'source-dingtalk', lines: 'msgGeneric' },
+    feishu:   { label: '飞书',     avatar: '✈️', cls: 'source-feishu',   lines: 'msgGeneric' },
+    lark:     { label: '飞书',     avatar: '✈️', cls: 'source-feishu',   lines: 'msgGeneric' },
+    telegram: { label: 'Telegram', avatar: '✈️', cls: 'source-im',       lines: 'msgGeneric' },
+    whatsapp: { label: 'WhatsApp', avatar: '💬', cls: 'source-im',       lines: 'msgGeneric' },
+    discord:  { label: 'Discord',  avatar: '🎮', cls: 'source-im',       lines: 'msgGeneric' },
+    slack:    { label: 'Slack',    avatar: '💼', cls: 'source-im',       lines: 'msgGeneric' },
+    im:       { label: '消息提醒', avatar: '🔔', cls: 'source-im',       lines: 'msgGeneric' },
   };
   let msgCount = 0;
   let msgHideTimer = null;
@@ -1136,8 +1143,10 @@
     const group = String(data.group || (raw === 'weixin' ? 'wechat' : raw === 'tim' ? 'qq' : raw)).toLowerCase();
     const meta = resolveSourceMeta(raw);
     const now = Date.now();
-    // 声音和窗口标题可能同时报同一条消息，2.5 秒内同来源去重；手动测试不去重
-    if (data.via !== 'test' && now - (lastMessageAt.get(group) || 0) < 2500) return;
+    // 声音和窗口标题可能同时报同一条消息，2.5 秒内同来源去重。
+    // Toast 路径（via='toast'）自身已有 sender+content 60s 去重，且不同好友连续 Toast 不应互吞，
+    // 所以跳过这层 group 级节流；手动测试也不去重。
+    if (data.via !== 'test' && data.via !== 'toast' && now - (lastMessageAt.get(group) || 0) < 2500) return;
     lastMessageAt.set(group, now);
     msgCount = Math.min(99, msgCount + 1);
     imContext = { source: raw, at: now };
@@ -1154,13 +1163,23 @@
     if (curBubbleTimer) { clearTimeout(curBubbleTimer); curBubbleTimer = null; }
 
     const title = String(data.title || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    const sender = String(data.sender || '').trim().slice(0, 40);
+    const content = String(data.content || '').trim().slice(0, 200);
     msgAvatar.textContent = meta.avatar;
     msgSource.textContent = meta.label;
     msgTime.textContent = '刚刚';
-    msgTitle.textContent = title || `${meta.label} 有新消息`;
-    msgDetail.textContent = data.via === 'audio'
-      ? '听到提示音啦，快去看看是谁在找你～'
-      : '快去看看是谁在找你吧～';
+    // Toast 路径能带出真实好友名和消息体；兜底路径（窗口标题 / 音频）退化成原来的显示
+    if (sender) {
+      msgTitle.textContent = sender;
+      msgDetail.textContent = content
+        ? content
+        : (data.via === 'audio' ? '听到提示音啦，快去看看吧～' : '有一条新消息等你查看');
+    } else {
+      msgTitle.textContent = title || `${meta.label} 有新消息`;
+      msgDetail.textContent = data.via === 'audio'
+        ? '听到提示音啦，快去看看是谁在找你～'
+        : '快去看看是谁在找你吧～';
+    }
     msgCard.className = 'msg-card ' + meta.cls + ' style-' + style;
 
     if (style === 'badge') {
@@ -1247,7 +1266,21 @@
       source = lastForeground.name;
     }
     if (!source) source = ev.double ? 'qq' : 'wechat';
-    showMessageReminder({ source, via: 'audio', title: '' });
+
+    // 同步查主进程缓存（sendSync 阻塞 ~1ms，安全）
+    // 如果最近 60 秒内有 IM toast，带上 sender/content；否则兜底
+    let cached = null;
+    try {
+      if (window.deskPet && window.deskPet.getLatestImToast) {
+        cached = window.deskPet.getLatestImToast(source);
+      }
+    } catch (e) { cached = null; }
+
+    if (cached && cached.sender) {
+      showMessageReminder({ source, via: 'audio', title: '', sender: cached.sender, content: cached.content || '' });
+    } else {
+      showMessageReminder({ source, via: 'audio', title: '' });
+    }
   }
 
   // ---------- 警告音惊吓 ----------

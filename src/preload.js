@@ -88,4 +88,9 @@ contextBridge.exposeInMainWorld('deskPet', {
   openDashboard: () => ipcRenderer.send('dashboard:open'),
   quitApp: () => ipcRenderer.send('pet:quit'),
   hidePet: () => ipcRenderer.send('pet:hide'),
+  // 查主进程缓存的最近 IM toast sender + content（音频监听路径兜底用）
+  // 用 sendSync 同步调用 — 避免 async/await 在 setTimeout 里导致渲染进程 crash
+  getLatestImToast: (source) => ipcRenderer.sendSync('im-toast:latest-sync', source),
+  // 诊断：渲染层回传日志到主进程
+  _diagLog: (msg) => ipcRenderer.send('diag', msg),
 });
