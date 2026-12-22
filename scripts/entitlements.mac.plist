@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- better-sqlite3 是原生 Node 模块，需要 dynamic linker 访问权限 -->
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+  <!-- 文件系统访问（读取用户配置和数据库） -->
+  <key>com.apple.security.files.user-selected.read-only</key>
+  <true/>
+  <!-- 网络访问 -->
+  <key>com.apple.security.network.client</key>
+  <true/>
+  <!-- macOS 上音频回环需要 Screen Recording 权限 -->
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
+  <key>com.apple.security.device.screen-recording</key>
+  <true/>
+</dict>
+</plist>

@@ -1,16 +1,24 @@
 {
   "name": "desk-pet",
-  "version": "0.2.1",
-  "description": "Windows 桌面跳舞卡通宠物：真实轮廓点击、系统音频检测跳舞、QQ/微信消息提醒、警告音惊吓、语音交互、使用时间统计与网络监控",
+  "version": "0.2.2",
+  "description": "桌面跳舞卡通宠物（Windows / macOS）：真实轮廓点击、系统音频检测跳舞、IM 消息提醒、使用时间统计与网络监控",
   "main": "src/main.js",
   "license": "MIT",
   "author": "desk-pet",
   "scripts": {
     "start": "electron .",
+    "start:win": "electron . --no-sandbox --disable-gpu",
+    "start:mac": "electron .",
     "dev": "electron . --dev",
     "pack": "electron-builder --win portable",
     "dist": "electron-builder --win nsis",
+    "pack:mac": "electron-builder --mac dmg",
+    "dist:mac": "electron-builder --mac dmg",
+    "dist:all": "electron-builder --win --mac",
     "install:app": "npm install"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.3.0"
   },
   "devDependencies": {
     "electron": "^33.2.0",
@@ -18,7 +26,7 @@
   },
   "build": {
     "appId": "com.deskpet.app",
-    "productName": "桌面宠物",
+    "productName": "DeskPet",
     "directories": {
       "output": "dist"
     },
@@ -27,22 +35,43 @@
       "scripts/**/*",
       "package.json"
     ],
+    "asarUnpack": [
+      "node_modules/better-sqlite3/**"
+    ],
     "win": {
       "target": [
         "nsis",
         "portable"
       ],
-      "artifactName": "desk-pet-${version}-setup-${arch}.${ext}",
+      "artifactName": "desk-pet-${version}-win-${arch}.${ext}",
       "signAndEditExecutable": false
     },
     "portable": {
-      "artifactName": "desk-pet-${version}-portable-${arch}.${ext}"
+      "artifactName": "desk-pet-${version}-win-portable-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "shortcutName": "桌面宠物"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.productivity",
+      "artifactName": "DeskPet-${version}-mac-${arch}.${ext}",
+      "icon": "assets/icon.icns",
+      "files": [
+        "src/**/*",
+        "scripts/**/*",
+        "package.json"
+      ],
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "scripts/entitlements.mac.plist",
+      "entitlementsInherit": "scripts/entitlements.mac.plist"
     }
   }
 }
